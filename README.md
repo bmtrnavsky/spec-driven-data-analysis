@@ -124,6 +124,39 @@ verify` re-runs the locked script against the snapshot (the frozen copy of the
 data taken at lock time) and compares the results. `dda approved` reads your
 recorded yes back and prints the verdict for the exact thing you approved.
 
+Here is a small one end to end. This is a trimmed slice of what a DECIDE-tier
+run leaves behind — the row-count checks, the assumptions it had to write down,
+and the one round where the goldfish caught something:
+
+<details>
+<summary><b>Sample provenance report</b> — row-count checks, assumption log, goldfish catch</summary>
+
+```text
+question    Which transport mode carries the most margin per order?     tier DECIDE (confirmed)
+lock        spec v3 - 4f2a91c7 - 2026-11-22 09:14 - pre-data
+data        orders.csv  as-of 2026-11-21  rows 48,120 / expected 48,120  ok
+            lanes.csv   as-of 2026-11-21  rows  1,204 / expected  1,204  ok
+            join grain order_id: 48,120 in -> 48,120 out, 0 dropped;
+            312 rows matched no lane and are reported "unassigned", not filtered
+snapshot    sha256 43d21c2a...a26ae (full copy, not a fingerprint)
+assumptions A1 margin = landed cost, not list price (asked, recorded, in spec)
+            A2 partial weeks excluded; 3 weeks dropped, each listed in ledger.jsonl
+            A3 FX at month-end rate; rate table pinned in definitions
+variants    2 tried - v2 reported - v1 dropped (double-counted returns, kept in ledger)
+goldfish    ROUND 3: FAIL - objection: spec section Metrics defines margin_rate on
+            shipped orders; the draft counts cancelled. Resolve: filter or amend.
+            ROUND 4: PASS - packet shows cancelled excluded in v2 and counts line up.
+verify      v2 re-run in a fresh kernel against the snapshot: 48,120 rows in,
+            48,120 out, output sha256 identical
+chain       chains: ok - 7 entries - approvals: 2 (spec, config)
+```
+
+Sample only: the names and counts are trimmed from a real hand test. The shape is
+the point — every report carries these fields, and `dda footer --check` verifies
+them against the ledger, the snapshot, and the approval records.
+
+</details>
+
 Every command and every gate: [SPEC.md](SPEC.md). Engineers: gates, build
 phases, and accepted risks live in [docs/HARDENING.md](docs/HARDENING.md).
 
