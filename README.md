@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.9.7-orange.svg)](docs/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.8-orange.svg)](docs/CHANGELOG.md)
 
 ## What it does
 
@@ -149,6 +149,27 @@ and no signing key. The trade is deliberate and written down in
 [SPEC.md](SPEC.md) §4.5: a record cannot prove who typed it, but a deleted
 record shows up in the chain. Until you say yes the run parks, and it resumes
 from the point where it stopped. The agent never approves its own work.
+
+**Set up the reviewer.** The goldfish needs its own key. Put it in
+`~/.hermes/dda/goldfish.yaml` — in your real home directory, owner-only:
+
+```yaml
+base_url: https://api.openai.com/v1
+api_key: sk-...          # or: api_key_file: /absolute/path/to/key
+```
+
+```bash
+chmod 600 ~/.hermes/dda/goldfish.yaml
+```
+
+Do not export the key and do not persist it with `setx`: an environment copy is
+readable by every child the session spawns — including the analysis kernel, via
+`/proc/<pid>/environ` on Linux — so `dda` removes it from its own environment at
+startup and reads the value from the file only when it calls the reviewer.
+`DDA_HOME` does not relocate this file: the path is pinned to your home
+directory so a session cannot hand the reviewer a config it wrote itself. The
+file must not be group- or world-writable, and `dda` refuses to read it if it
+is.
 
 **What good output looks like.** `dda verify-chain` reports `chains: ok`. `dda
 verify` re-runs the locked script against the snapshot (the frozen copy of the

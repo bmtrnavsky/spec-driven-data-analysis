@@ -242,9 +242,10 @@ def load_config(wd: Workdir) -> dict:
         errors.append("goldfish_models must be a list of non-empty model ids")
     else:
         cfg["goldfish_models"] = models
-    # Provider endpoint and key variable are USER-level settings:
-    # `$DDA_HOME/goldfish.yaml` chooses the https endpoint and the key
-    # variable is fixed to DDA_GOLDFISH_API_KEY (review.goldfish_config).
+    # Provider endpoint and key are USER-level settings:
+    # `~/.hermes/dda/goldfish.yaml` chooses the https endpoint and holds the
+    # key (the key variable is fixed to DDA_GOLDFISH_API_KEY). That path is
+    # pinned to the account's real home, so DDA_HOME cannot move it.
     # config.yaml is model-writable, so these two keys are dropped here and
     # can never choose which secret leaves or where its header goes.
     cfg.pop("goldfish_api_key_env", None)

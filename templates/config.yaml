@@ -43,6 +43,7 @@ approvers: []
 # approvers:
 #   - name: you
 
-# Reviewer settings (SPEC §5.0) are NOT in this file: the goldfish key is
-# always DDA_GOLDFISH_API_KEY, and the https endpoint lives in
-# $DDA_HOME/goldfish.yaml, outside the workdir.
+# Reviewer settings (SPEC §5.0) are NOT in this file: the goldfish key and the
+# https endpoint live in ~/.hermes/dda/goldfish.yaml, in your real home
+# directory, outside the workdir. That path is pinned (DDA_HOME does not move
+# it) so the agent cannot point the reviewer credential at a file it wrote.

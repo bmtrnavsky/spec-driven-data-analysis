@@ -494,11 +494,14 @@ policing what a session does.
   the provider API directly (not through the Hermes agent loop):
   system prompt = the `goldfish-packet.md` template, user message = the
   packet inlined as delimited files, `tools` empty, no memory, no
-  context files, no hooks, no prior turns. The API key comes from the
-  fixed env var `DDA_GOLDFISH_API_KEY` (§10.4); the endpoint comes from
-  the user-level `$DDA_HOME/goldfish.yaml` (https:// only), never from the
-  workdir `config.yaml`, and a 3xx is refused rather than forwarded.
-  There is nothing for the goldfish
+  context files, no hooks, no prior turns. The API key and the endpoint
+  come from the user-level `~/.hermes/dda/goldfish.yaml` (§10.4), resolved
+  from the real OS user home; `DDA_HOME`/`HERMES_HOME` cannot relocate it,
+  the file must be owner-only, the key is read lazily at call time and
+  scrubbed from the process environment, and no workdir `config.yaml` value
+  is consulted. The request ignores proxy environment/registry settings,
+  trusts only the OS certificate store, and refuses a 3xx rather than
+  forwarding it. There is nothing for the goldfish
   to call, so there is nothing to scope.
 - **Brief.** `dda` fills the template with only the stage and the round
   list (including matched correction-eval questions, §5.1). The elephant
@@ -1104,11 +1107,18 @@ Two separate checks that are never conflated:
 - Connection strings and keys live in the Hermes vault or env and are
   referenced by name in config (`conn: env:WAREHOUSE_URL`). They never
   appear in the spec, code, config values, logs, or blobs.
-- The goldfish reviewer key is the one exception that is not configurable by
-  name: it is always `DDA_GOLDFISH_API_KEY`, and its endpoint is the
-  user-level `$DDA_HOME/goldfish.yaml` (`base_url`, `https://` only). The
-  workdir `config.yaml` is agent-writable, so neither the key name nor the URL
-  may come from it, and a `3xx` is refused rather than followed.
+- The goldfish reviewer key and endpoint are the exception that is not
+  configurable from the workdir: both live in the user-level
+  `~/.hermes/dda/goldfish.yaml` (`api_key` or `api_key_file`, and `base_url`,
+  `https://` only), resolved from the real OS user home so `DDA_HOME` /
+  `HERMES_HOME` cannot point it at a file the agent wrote. The file must be
+  owned by the current user and not writable by others. The key is read
+  lazily at call time and never exported: `dda` scrubs
+  `DDA_GOLDFISH_API_KEY` from its own environment at startup and before any
+  kernel spawn, because a child can read `/proc/<ppid>/environ`. The request
+  carries no proxy handler (env and registry proxies are ignored) and a pinned
+  TLS context that ignores `SSL_CERT_FILE`/`SSL_CERT_DIR`; a `3xx` is refused
+  rather than followed.
 - `runlog` records data-root **aliases** only. Blobs pass through a
   scrubber that replaces known secret env values and URL credentials with
   `<redacted:NAME>`. `dda gitcheck` rejects blobs that match a secret

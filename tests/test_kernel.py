@@ -333,6 +333,35 @@ class TestKernelRun(Base):
         for k in ("DDA_IPC_STATUS", "DDA_WORKDIR", "DDA_RUN_ID", "DDA_SEED"):
             self.assertIn(k, child)
 
+    def test_parent_key_is_scrubbed_before_the_child_spawns(self):
+        # The child env allowlist is not enough on its own: a child can read
+        # its parent's environment via /proc/<ppid>/environ. `dda run` must
+        # drop the reviewer key from ITS OWN environment before spawning.
+        secret = "sk-parent-env-must-not-survive"
+        os.environ["DDA_GOLDFISH_API_KEY"] = secret
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1", body=(
+            "import json, os\n"
+            "os.makedirs('outputs', exist_ok=True)\n"
+            "probe = {'env': dict(os.environ), 'ppid_environ': '', 'ppid': os.getppid()}\n"
+            "try:\n"
+            "    with open('/proc/%d/environ' % os.getppid(), 'rb') as fh:\n"
+            "        probe['ppid_environ'] = fh.read().decode('utf-8', 'replace')\n"
+            "except OSError:\n"
+            "    pass\n"
+            "open('outputs/keyprobe.json', 'w').write(json.dumps(probe))\n"))
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-key", seed=11)
+        self.assertEqual(rec["returncode"], 0, rec.get("stderr_tail"))
+        probe = json.loads((self.wd.root / "outputs" / "keyprobe.json").read_text(encoding="utf-8"))
+        self.assertNotIn("DDA_GOLDFISH_API_KEY", probe["env"])
+        self.assertNotIn(secret, probe["env"].values())
+        self.assertNotIn(secret, probe["ppid_environ"])
+        self.assertNotIn("DDA_GOLDFISH_API_KEY", probe["ppid_environ"])
+        self.assertNotIn("DDA_GOLDFISH_API_KEY", os.environ)
+
     def test_kernel_refuses_evidence_access(self):
         # Locked subprocess: no `.analysis` access at all — reads and
         # writes alike — except a read-only open of the entry script.

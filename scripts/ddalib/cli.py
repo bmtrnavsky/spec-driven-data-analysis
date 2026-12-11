@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, approvals, binding, chain, doctor, footer, kernel, ledger, lockhash, lockstate
+from . import __version__, approvals, binding, chain, doctor, footer, kernel, ledger, lockhash, lockstate, review
 from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, dda_home, read_text_lf
 
 EXIT_NOT_IMPLEMENTED = 3
@@ -810,6 +810,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    # The reviewer key lives in ~/.hermes/dda/goldfish.yaml, not in the
+    # environment: an exported key is readable through /proc/<ppid>/environ
+    # by every child this process spawns — including the analysis kernel.
+    # Scrub it before anything runs (no-op when it is already absent).
+    review.scrub_provider_key_env()
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

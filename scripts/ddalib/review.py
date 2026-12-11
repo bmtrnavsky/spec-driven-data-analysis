@@ -24,14 +24,17 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import ssl
+import stat
+import subprocess
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from . import chain, ledger, lockhash, yamlsub
-from .layout import DdaError, Workdir, TEMPLATES_DIR, dda_home, load_config, read_text_lf
+from .layout import DdaError, Workdir, TEMPLATES_DIR, load_config, read_text_lf
 
 FORMAT_PACKET = "dda-packet-v1"
 FORMAT_CALL = "dda-goldfish-v1"
@@ -41,9 +44,14 @@ DEFAULT_MAX_TOKENS = 150_000
 # not be able to name which secret leaves the machine (§5.0).
 DEFAULT_KEY_ENV = "DDA_GOLDFISH_API_KEY"
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
-# Where the provider endpoint lives: user-level, under dda_home(), outside
-# any analysis workdir. Keys: `base_url` (https only).
+# Where the provider endpoint and key live: USER level, in the user's real
+# home directory — `~/.hermes/dda/goldfish.yaml`. The path is resolved from
+# the OS user database via `~`, never from DDA_HOME or HERMES_HOME: both are
+# per-command environment variables an agent session can set, so honoring
+# them here would let a session hand the reviewer credential a config file it
+# wrote itself. `$DDA_HOME` keeps its meaning for every other state file.
 USER_CONFIG_NAME = "goldfish.yaml"
+USER_HOME_SUBDIR = Path(".hermes") / "dda"
 DEFAULT_MODEL = "default"
 STUB_ENV = "DDA_GOLDFISH_STUB"
 # The stub transport fakes a passing provider. It exists for tests and the
@@ -184,14 +192,116 @@ def _https_base_url(value, where: str) -> str:
     return value.rstrip("/")
 
 
+def _os_user_home() -> Path:
+    """The OS's own answer for the user's home, not an environment override.
+
+    `Path.home()` is `expanduser("~")`, which honours `$HOME` on POSIX and
+    `%USERPROFILE%` on Windows — both process environment, i.e. the same
+    channel a session controls. Prefer the account database (passwd) or the
+    registry profile path, and fall back to `~` only if neither is readable.
+    """
+    if os.name != "nt":
+        try:
+            import pwd
+            return Path(pwd.getpwuid(os.getuid()).pw_dir)
+        except (ImportError, KeyError, OSError):
+            pass
+    else:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Volatile Environment") as k:
+                return Path(winreg.QueryValueEx(k, "USERPROFILE")[0])
+        except (ImportError, OSError):
+            pass
+    return Path.home()
+
+
+def user_goldfish_path() -> Path:
+    """The one place the user's reviewer settings can come from.
+
+    Resolved from the account's real home directory — deliberately NOT
+    `dda_home()`, and not `$HOME`/`%USERPROFILE%` either: DDA_HOME,
+    HERMES_HOME, HOME and USERPROFILE are per-command environment overrides,
+    so an agent session could otherwise point the reviewer credential at a
+    `goldfish.yaml` it wrote inside its own scratch space.
+    """
+    return _os_user_home() / USER_HOME_SUBDIR / USER_CONFIG_NAME
+
+
+def _windows_acl_grants_write(path: Path) -> bool:
+    """Best effort on Windows: does the DACL grant write to a broad principal?
+
+    `icacls` is locale-dependent, so this only refuses on the clearly broad
+    entries and ignores anything it cannot classify. Absent `icacls`, the
+    check is skipped (the path pinning above is the primary close).
+    """
+    exe = shutil.which("icacls")
+    if not exe:
+        return False
+    try:
+        out = subprocess.run([exe, str(path)], capture_output=True, text=True,
+                             timeout=10, errors="replace").stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    broad = ("everyone", "\\users", "authenticated users", "interactive",
+             "anonymous", "guests")
+    prefix = str(path)
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(prefix):
+            line = line[len(prefix):].strip()
+        m = re.match(r"(.+?):((?:\([^)]*\))+)$", line)
+        if not m:
+            continue
+        principal = m.group(1).strip().lower()
+        rights = m.group(2).upper()
+        if not re.search(r"\((?:[A-Z]*W[A-Z]*|M|F)\)", rights):
+            continue
+        if any(tok in principal for tok in broad):
+            return True
+    return False
+
+
+def _check_user_file_safety(path: Path) -> None:
+    """Ownership + restrictive permissions, or refuse to read the file.
+
+    The reviewer key is only as private as the file that carries it: a
+    `goldfish.yaml` another account can rewrite is a key an attacker can
+    redirect. POSIX is checked exactly (owner uid, no group/other write);
+    Windows is checked best effort via the DACL.
+    """
+    try:
+        st = path.stat()
+    except OSError as exc:
+        raise DdaError(f"cannot stat {path}: {exc}") from None
+    if os.name == "nt":
+        if _windows_acl_grants_write(path):
+            raise DdaError(f"{path} is writable by a broad principal (Users/Everyone); "
+                           "refusing to read the reviewer key from it")
+        return
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise DdaError(f"{path} is not owned by the current user (uid {st.st_uid}); "
+                       "refusing to read the reviewer key from it")
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise DdaError(f"{path} is writable by group/others (mode {oct(mode)}); "
+                       "refusing to read the reviewer key from it (chmod 600)")
+
+
 def user_goldfish_config(wd: Workdir | None = None) -> dict:
-    """Provider endpoint settings: `$DDA_HOME/goldfish.yaml` only.
+    """Provider endpoint + key location: `~/.hermes/dda/goldfish.yaml` only.
 
     The analysis workdir's `config.yaml` is written by the agent, so it can
     never choose where the reviewer key is sent. A user config that resolves
     inside the workdir is refused for the same reason (§5.0).
+
+    The key VALUE is never returned here: only the path it lives in. It is
+    read lazily inside the provider call, so config dicts (which end up in
+    error text and logs) never carry the secret.
     """
-    path = Path(dda_home()) / USER_CONFIG_NAME
+    path = user_goldfish_path()
     if wd is not None:
         try:
             path.resolve().relative_to(wd.root.resolve())
@@ -200,8 +310,10 @@ def user_goldfish_config(wd: Workdir | None = None) -> dict:
         else:
             raise DdaError(f"goldfish provider config must live outside the analysis "
                            f"workdir (move it out of {wd.root})")
+    out = {"base_url": DEFAULT_BASE_URL, "config_path": str(path), "key_file": ""}
     if not path.is_file():
-        return {"base_url": DEFAULT_BASE_URL}
+        return out
+    _check_user_file_safety(path)
     try:
         cfg = yamlsub.load_file(path)
     except yamlsub.YamlSubsetError as exc:
@@ -210,7 +322,85 @@ def user_goldfish_config(wd: Workdir | None = None) -> dict:
         raise DdaError(f"cannot read {path}: {exc}") from None
     if not isinstance(cfg, dict):
         raise DdaError(f"{path}: top level must be a mapping")
-    return {"base_url": _https_base_url(cfg.get("base_url", DEFAULT_BASE_URL), str(path))}
+    inline = cfg.get("api_key")
+    if inline is not None and (not isinstance(inline, str) or not inline.strip()):
+        raise DdaError(f"{path}: api_key must be a non-empty string")
+    key_file = cfg.get("api_key_file")
+    if key_file is not None:
+        if not isinstance(key_file, str) or not key_file.strip():
+            raise DdaError(f"{path}: api_key_file must be a non-empty path")
+        kp = Path(key_file).expanduser()
+        if not kp.is_absolute():
+            raise DdaError(f"{path}: api_key_file must be an absolute path (or start with ~)")
+        if wd is not None:
+            try:
+                kp.resolve().relative_to(wd.root.resolve())
+            except ValueError:
+                pass
+            else:
+                raise DdaError(f"{path}: api_key_file must live outside the analysis workdir")
+        if kp.is_file():
+            _check_user_file_safety(kp)
+        out["key_file"] = str(kp)
+    out["base_url"] = _https_base_url(cfg.get("base_url", DEFAULT_BASE_URL), str(path))
+    out["has_key"] = bool((inline and inline.strip()) or (out["key_file"] and Path(out["key_file"]).is_file()))
+    return out
+
+
+def _read_user_key(provider: dict) -> str:
+    """Read the key from the user file, lazily, at call time.
+
+    Re-reads `goldfish.yaml` rather than trusting an earlier dict, so the
+    value never sits in a config object, a log line, or the environment.
+    """
+    path = Path(provider.get("config_path") or user_goldfish_path())
+    if not path.is_file():
+        return ""
+    _check_user_file_safety(path)
+    try:
+        doc = yamlsub.load_file(path)
+    except (yamlsub.YamlSubsetError, OSError) as exc:
+        raise DdaError(f"cannot read the reviewer key from {path}: {exc}") from None
+    if not isinstance(doc, dict):
+        return ""
+    inline = doc.get("api_key")
+    if isinstance(inline, str) and inline.strip():
+        return inline.strip()
+    key_file = doc.get("api_key_file")
+    if isinstance(key_file, str) and key_file.strip():
+        kp = Path(key_file).expanduser()
+        _check_user_file_safety(kp)
+        try:
+            return kp.read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise DdaError(f"cannot read the reviewer key file {kp}: {exc}") from None
+    return ""
+
+
+def provider_key(provider: dict) -> str:
+    """The reviewer credential: the user file first, then the legacy variable.
+
+    The environment copy is only reachable in a process that has not scrubbed
+    it (`scrub_provider_key_env`); `dda` itself scrubs at startup, so the
+    supported production source is the 0600 user file.
+    """
+    key = _read_user_key(provider)
+    if key:
+        return key
+    return (os.environ.get(provider.get("key_env") or DEFAULT_KEY_ENV) or "").strip()
+
+
+def scrub_provider_key_env() -> None:
+    """Drop the reviewer key from THIS process's environment.
+
+    A child process can read its parent's environment (`/proc/<ppid>/environ`
+    on Linux), so an exported key leaks past any child-env allowlist. `dda`
+    scrubs at startup — before it spawns an analysis kernel — and again right
+    before the spawn. Persisting the key with `setx` / the registry is
+    therefore unsupported: it would be visible to every process the user
+    starts, including the code under review.
+    """
+    os.environ.pop(DEFAULT_KEY_ENV, None)
 
 
 def goldfish_config(wd: Workdir) -> dict:
@@ -218,7 +408,7 @@ def goldfish_config(wd: Workdir) -> dict:
 
     `goldfish_max_tokens` and `goldfish_models` size the local packet and are
     harmless. The key variable is fixed (`DDA_GOLDFISH_API_KEY`) and the
-    endpoint comes from `$DDA_HOME/goldfish.yaml`, so a model-edited
+    endpoint comes from `~/.hermes/dda/goldfish.yaml`, so a model-edited
     `config.yaml` can neither pick a secret nor pick where it is sent.
     """
     cfg = load_config(wd)
@@ -235,15 +425,18 @@ def goldfish_config(wd: Workdir) -> dict:
     # drops them too) so they cannot steer the credential.
     provider = user_goldfish_config(wd)
     return {"max_tokens": cap, "models": models, "key_env": DEFAULT_KEY_ENV,
-            "base_url": provider["base_url"]}
+            "base_url": provider["base_url"], "config_path": provider["config_path"],
+            "key_file": provider.get("key_file", ""),
+            "has_key": bool(provider.get("has_key"))}
 
 
 def provider_available(wd: Workdir) -> bool:
     """A goldfish call can run: stub transport (tests/redteam only, gated
-    on the test flag) or a real key."""
+    on the test flag) or a key we can reach. Reads no key value."""
     if _stub_verdict() is not None:
         return True
-    return bool(os.environ.get(goldfish_config(wd)["key_env"]))
+    cfg = goldfish_config(wd)
+    return bool(cfg.get("has_key")) or bool(os.environ.get(cfg["key_env"]))
 
 
 def estimate_tokens(data: bytes) -> int:
@@ -478,18 +671,92 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise _RedirectRefused(f"HTTP {code} -> {newurl}")
 
 
-def _provider_opener(ctx):
+def _provider_opener(ctx=None):
     """An opener with the no-redirect handler installed for 301/302/303/
     307/308 (build_opener drops its default redirect handler when given a
-    subclass instance)."""
-    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+    subclass instance), and an EMPTY ProxyHandler.
+
+    `urllib`'s default opener installs a ProxyHandler fed by `getproxies()`,
+    which reads HTTP(S)_PROXY/ALL_PROXY (and, on Windows, the WinINET
+    registry settings). Any of those is process-level configuration an agent
+    session can set, so the reviewer request would travel through a proxy
+    chosen by the same session that wrote the packet — with the
+    `Authorization: Bearer` header. Supplying `ProxyHandler({})` replaces the
+    default handler with one that knows no proxies, so every request goes
+    direct.
+    """
+    if ctx is None:
+        ctx = pinned_tls_context()
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),
+                                       urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+# Absolute system CA bundles, in the order OpenSSL/pip look for them. These
+# are fixed system paths, never env-selected.
+SYSTEM_CA_BUNDLES = (
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+)
+
+
+def pinned_tls_context() -> ssl.SSLContext:
+    """A verifying TLS context over the OS trust store only.
+
+    `ssl.create_default_context()` (and `load_default_certs()` off Windows)
+    calls `set_default_verify_paths`, which honors SSL_CERT_FILE and
+    SSL_CERT_DIR — process environment, i.e. the same channel an agent
+    session controls. Pointing those at a CA the session generated is a
+    man-in-the-middle on the reviewer request. So the store is pinned:
+    Windows reads the OS certificate stores (no env involved), other systems
+    load fixed absolute bundle paths. No env var is consulted, and a host
+    with no discoverable store fails closed instead of falling back.
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    loaded = False
+    if os.name == "nt" and hasattr(ssl, "enum_certificates"):
+        for store in ("ROOT", "CA"):
+            try:
+                certs = ssl.enum_certificates(store)
+            except (OSError, ValueError):
+                continue
+            for der, enc, _trust in certs:
+                if enc != "x509_asn":
+                    continue
+                try:
+                    ctx.load_verify_locations(cadata=der)
+                    loaded = True
+                except (ssl.SSLError, ValueError):
+                    continue
+    if not loaded:
+        for bundle in SYSTEM_CA_BUNDLES:
+            if not os.path.isfile(bundle):
+                continue
+            try:
+                ctx.load_verify_locations(cafile=bundle)
+                loaded = True
+                break
+            except (ssl.SSLError, OSError):
+                continue
+    if not loaded:
+        raise DdaError("goldfish provider TLS: no system CA store found; "
+                       "refusing to send the reviewer request without certificate "
+                       "verification")
+    return ctx
 
 
 def _provider_call(cfg: dict, model: str, system: str, user: str) -> tuple[str, str, int, int]:
     stub = _stub_verdict()
     if stub is not None:
         return _stub_response([], stub)  # rounds filled by caller
-    key = os.environ.get(DEFAULT_KEY_ENV, "")
+    # The key is read here, from the user's 0600 file, and nowhere earlier:
+    # it never rides in a config dict or the environment of any child.
+    key = provider_key(cfg)
     if not key:
         raise DdaError(f"no provider key reachable ({DEFAULT_KEY_ENV} is unset and no vault entry); "
                        "goldfish rounds cannot run — below PUBLISH they degrade to self re-reads "
@@ -504,7 +771,7 @@ def _provider_call(cfg: dict, model: str, system: str, user: str) -> tuple[str, 
     req = urllib.request.Request(base_url + "/chat/completions", data=payload,
                                  headers={"Content-Type": "application/json",
                                           "Authorization": f"Bearer {key}"})
-    ctx = ssl.create_default_context()
+    ctx = pinned_tls_context()
     try:
         with _provider_opener(ctx).open(req, timeout=120) as resp:
             raw = resp.read()
@@ -671,7 +938,7 @@ def do_review_run(wd: Workdir, stage: str, round_: str | None = None,
     brief = build_brief(stage, rounds)
     brief_hash = lockhash.sha256_hex(brief.encode())
     stub = _stub_verdict()
-    if stub is None and not os.environ.get(cfg["key_env"]):
+    if stub is None and not (cfg.get("has_key") or os.environ.get(cfg["key_env"])):
         # No provider key: below PUBLISH this degrades to self re-reads with
         # a footer caveat; at PUBLISH the analysis parks (§5.0 Fallback).
         # The degrade is a lineage event, and only counts when recorded
@@ -786,7 +1053,9 @@ def review_summary(wd: Workdir) -> str:
 
 
 __all__ = ["normalize_stage", "required_rounds", "post_result_rounds", "rounds_for",
-           "goldfish_config", "provider_available", "estimate_tokens", "do_packet",
+           "goldfish_config", "provider_available", "provider_key", "user_goldfish_path",
+           "user_goldfish_config", "scrub_provider_key_env", "pinned_tls_context",
+           "estimate_tokens", "do_packet",
            "latest_packet", "build_brief", "do_review_run", "existing_calls",
            "parse_verdicts", "review_summary", "self_response_path",
            "STAGE_ALIASES", "TEARDOWN_ROUNDS", "POST_RESULT_ROUNDS"]

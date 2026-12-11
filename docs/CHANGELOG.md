@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.8 - 2026-12-11
+
+The reviewer credential stops leaking by side channel.
+
+- **The user config is pinned to the real home directory.** The endpoint and
+  key file are `~/.hermes/dda/goldfish.yaml`, resolved from the OS user home.
+  `DDA_HOME` / `HERMES_HOME` are per-command environment overrides, so they are
+  ignored for this one file: otherwise a session could point the reviewer at a
+  `goldfish.yaml` it wrote itself. The file must be owned by the current user
+  and not writable by group/others (checked exactly on POSIX, best effort via
+  the DACL on Windows), or `dda` refuses to read it.
+- **The key lives in that file, not in the environment.** `api_key:` (or
+  `api_key_file:`) is read lazily inside the provider call, so the value never
+  sits in a config dict, a log line, or a child's environment. `dda` scrubs
+  `DDA_GOLDFISH_API_KEY` from its own environment at startup and again before
+  spawning the analysis kernel — a child can read its parent's environment via
+  `/proc/<ppid>/environ`, so the child env allowlist alone was not enough.
+  Persisting the key with `setx` / the registry is unsupported and documented
+  as such.
+- **Proxies are ignored.** The reviewer opener installs an empty
+  `ProxyHandler`: `HTTP(S)_PROXY` / `ALL_PROXY` (and the WinINET registry
+  proxy on Windows) can no longer route a request that carries
+  `Authorization: Bearer` through a proxy the session chose.
+- **TLS trusts the OS store only.** The context is built without
+  `create_default_context`/`set_default_verify_paths`, so `SSL_CERT_FILE` and
+  `SSL_CERT_DIR` cannot swap in a session-generated CA; Windows reads the OS
+  certificate stores, other systems load fixed absolute bundles, and no store
+  found means fail closed.
+- `dda review run` accepts a key in the user file even when no key is exported.
+
 ## 0.9.7 - 2026-12-11
 
 The reviewer credential can no longer be steered by the analysis workdir.

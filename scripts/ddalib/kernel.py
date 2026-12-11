@@ -475,6 +475,11 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     from . import hooks as _hooks  # local import: hooks never imports kernel
     _check_vid(vid)
     wd.require_initialized()
+    # Belt and braces with cli.main: a child can read its parent's
+    # environment (`/proc/<ppid>/environ`), so the reviewer key must be gone
+    # from THIS process before the kernel exists. The child env allowlist
+    # below is not enough on its own.
+    os.environ.pop("DDA_GOLDFISH_API_KEY", None)
     reg = find_registration(wd, vid)
     if not reg:
         raise DdaError(f"unknown variant {vid!r}: register it first (`dda variant {vid} --why \"...\"`); "
