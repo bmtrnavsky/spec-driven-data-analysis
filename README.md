@@ -150,6 +150,17 @@ committed.
     redteam/              prevention harness; GREEN means every prevention held
     docs/TESTING.md       what each test tier answers and when to run it
 
+## More in this suite
+
+Four public MIT projects, each usable on its own:
+
+| Project | What it gives you |
+|---|---|
+| [storm-fusion-research-pipeline](https://github.com/bmtrnavsky/storm-fusion-research-pipeline) | Multi-model research panel: seats retrieve and cite, a verifier checks every quote, a human holds the gates. |
+| [spec-driven-data-analysis](https://github.com/bmtrnavsky/spec-driven-data-analysis) | This repo: data analysis that shows its work, question locked before the data opens, evidence append-only, a fresh reviewer checks it. |
+| [scire-sensus](https://github.com/bmtrnavsky/scire-sensus) | Personal knowledge RAG on Postgres/pgvector: hybrid search where every hit carries its file path and page. |
+| [deepseek-whale](https://github.com/bmtrnavsky/deepseek-whale) | DeepSeek peak/off-peak pricing in the Hermes desktop titlebar, so you never pay full price by accident. |
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
