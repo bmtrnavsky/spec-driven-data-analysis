@@ -46,7 +46,7 @@ to defeat the plugin.
 - Native code that is neither wrapped nor locked down (§10.1b) is outside
   both prevention and detection, and the footer says so.
 - Hooks bite only sessions bound to a workdir with `dda start` (§6.0).
-  Everything else Brad does in Hermes is untouched; reads of a project's
+  Everything else you do in Hermes is untouched; reads of a project's
   roots from unbound sessions are logged and labelled, not blocked.
 - Whatever is neither prevented nor detected is **disclosed** in the footer
   as a caveat. The spec never claims prevention where only detection exists.
@@ -64,7 +64,7 @@ to defeat the plugin.
   assumptions and story-fitting.
 - **Human** — owns definitions and `config.yaml`, confirms tier at DECIDE+,
   approves the spec and the config at DECIDE+, signs off at PUBLISH, and
-  is the only source of corrections. Human acts are his yeses in chat,
+  is the only source of corrections. Human acts are your yeses in chat,
   recorded verbatim — who, when, and the exact digest (§4.5).
 - **`dda` CLI** — the plugin's deterministic scripts. Besides the hooks,
   it is the only writer of evidence files under `.analysis/`.
@@ -115,7 +115,7 @@ step-up is logged as an amendment).
 | Tier | Meaning | Examples |
 |---|---|---|
 | EXPLORE | curiosity, internal, nobody acts on it | "roughly how many posts per month?" |
-| DECIDE | informs a decision Brad or a client will act on | pricing change, feature cut, tool choice |
+| DECIDE | informs a decision you or a client will act on | pricing change, feature cut, tool choice |
 | PUBLISH | leaves the building, or touches money/health | blog post stat, client deliverable, trading, health data |
 
 Tier sets review depth (§5.3), evals required (§9), and sign-off. Rung
@@ -210,13 +210,13 @@ editing the spec is not.
    (§6.8).
 9. A gate (G3, G4, or G8) has no recorded chat yes for the exact digest it
    covers: the record is missing, uncommitted, stale, or malformed (§4.5).
-   An approval of an older digest does not count; ask Brad and record the
+   An approval of an older digest does not count; ask the user and record the
    yes.
 10. An evidence chain or the approvals index fails to verify (§4.4).
 
 Everything else proceeds with stated assumptions, recorded in the spec.
 
-**No-human contexts** (cron, gateway with Brad absent, subagents):
+**No-human contexts** (cron, gateway with the user absent, subagents):
 stop-and-ask becomes **stop-and-park**. Wayfinder records
 `awaiting-human: <case>`, nothing proceeds past that gate, and nothing is
 auto-approved.
@@ -252,7 +252,7 @@ Workdir layout. `C` = committed, `X` = never committed (§11).
   runs/blobs/<hash>    C  exact code/query text of each run, secrets scrubbed
   variants/<id>.py|sql C  runnable script per variant (what Verify replays)
   audit.log            C  kernel audit and reader-wrapper events, hash-chained, aliases only (§10.1)
-  approvals/           C  one record per approval: Brad's chat yes, verbatim, for one exact digest (§4.5)
+  approvals/           C  one record per approval: your chat yes, verbatim, for one exact digest (§4.5)
   approvals.index.jsonl C recorded-yes index written by `dda approved`, hash-chained
   profile.md           C  aggregate snapshot facts only, written by `dda profile` — no rows, no samples
   reviews/goldfish/    C  goldfish outputs, written by `dda review run`
@@ -286,8 +286,8 @@ per output); thresholds that would change the decision; known risks
 scope; pattern tags (every tag answered yes/no).
 
 **Prior exposure** (required, one line minimum). Has the analyst, the
-agent, or Brad already seen results from these sources — earlier reports,
-`derived/` files, dashboards, memory or RAG recall, Brad's own knowledge
+agent, or you have already seen results from these sources — earlier reports,
+`derived/` files, dashboards, memory or RAG recall, your own knowledge
 of the numbers? Answer "none known" or list them. Any entry labels the
 lock **pre-data (prior exposure)** in the ledger and footer, and
 confirmatory language is not allowed. Before lock, `lockguard` treats
@@ -371,7 +371,7 @@ roots.
   import), not `runs.log`, so hook traffic and kernel traffic do not
   contend for one lock.
 - On each append, the chain heads are mirrored to
-  `~/.hermes-home/dda/heads/<workdir-id>.json`, which is also guarded. A
+  `~/.hermes/dda/heads/<workdir-id>.json`, which is also guarded. A
   truncated or edited log fails verification against the mirror. The
   mirror sits in the same trust domain as the logs, so it catches slips,
   not a deliberate rewrite of both; the pushed git history (G9) is the
@@ -382,12 +382,12 @@ roots.
 
 ### 4.5 Human approval artifacts
 
-An approval is Brad's yes in chat, recorded verbatim. That is the whole
+An approval is your yes in chat, recorded verbatim. That is the whole
 mechanism: no password, no signing key, no passphrase, no Telegram message
 id, no approver chain, and no verification step.
 
-- **What an approval is.** Brad says yes in chat. The yes is recorded —
-  the exact words, who said them, when he said them, and the exact digest
+- **What an approval is.** You say yes in chat. The yes is recorded —
+  the exact words, who said them, when they said them, and the exact digest
   approved — with `dda approve <kind> --yes "<words>" [--who brad]
   [--when 2026-11-22]`. That record **is** the approval, full stop. No gate
   asks for proof of who typed it: the chat holds that, and the record
@@ -417,10 +417,10 @@ id, no approver chain, and no verification step.
   case hash, normalized definition hash, and the signoff release hash
   (report bytes incl. footer + lock hash + `verify.md` hash + gate-verdict
   digest).
-- **Running it.** `dda approve` is human-only: Brad runs it in his own
-  terminal. The agent never runs it, not even when Brad's chat message
-  orders the record — the agent shows him the exact command and digest and
-  waits, and the words Brad said are what get quoted. The hooks enforce
+- **Running it.** `dda approve` is human-only: you run it in your own
+  terminal. The agent never runs it, not even when your chat message
+  orders the record — the agent shows them the exact command and digest and
+  waits, and the words you said are what get quoted. The hooks enforce
   that one rule: `hookentry` refuses `dda approve` from any agent tool call
   (it is never passed through as a clean `dda` invocation), and
   `lockguard`/`evidenceguard` also block agent signing commands and agent
@@ -495,7 +495,10 @@ policing what a session does.
   system prompt = the `goldfish-packet.md` template, user message = the
   packet inlined as delimited files, `tools` empty, no memory, no
   context files, no hooks, no prior turns. The API key comes from the
-  Hermes vault or env by name (§10.4). There is nothing for the goldfish
+  fixed env var `DDA_GOLDFISH_API_KEY` (§10.4); the endpoint comes from
+  the user-level `$DDA_HOME/goldfish.yaml` (https:// only), never from the
+  workdir `config.yaml`, and a 3xx is refused rather than forwarded.
+  There is nothing for the goldfish
   to call, so there is nothing to scope.
 - **Brief.** `dda` fills the template with only the stage and the round
   list (including matched correction-eval questions, §5.1). The elephant
@@ -596,14 +599,14 @@ Each fires only in bound sessions and is scoped by
 message says exactly how to unblock.
 
 **Scope: hooks bite only bound sessions.** Hermes hooks are
-profile-wide, so they see every session Brad runs: morning-brief,
+profile-wide, so they see every session you run: morning-brief,
 `bt-post-publisher`, GA and WordPress stats, ordinary vault notes. The
 plugin must not block any of that.
 
 - **Binding.** Hooks never infer the workdir from `cwd`.
   `dda start <workdir> [--milestone <m>]` binds a session id to one
   workdir (and, for studies, one active milestone) in
-  `~/.hermes-home/dda/sessions/<session-id>.json`. One binding per
+  `~/.hermes/dda/sessions/<session-id>.json`. One binding per
   session; rebinding a session that has data reads needs `dda start
   --rebind`, which is logged in both workdirs' ledgers. If Hermes exposes
   the post-compression session lineage in the hook payload (phase 0
@@ -630,7 +633,7 @@ plugin must not block any of that.
   every blocking hook returns `{}`. `runlog` alone still runs: if the
   tool input matches a root declared by an **active** workdir, it appends
   a line (session id, tool, alias, time) to
-  `~/.hermes-home/dda/unbound-access.log`. It never blocks.
+  `~/.hermes/dda/unbound-access.log`. It never blocks.
 - **Detection instead.** G4 reads the unbound-access log. A read of one
   of the lock's aliases after the workdir was registered labels the lock
   **post-data (unbound access)**, and the footer names the sessions. The
@@ -692,7 +695,7 @@ plugin must not block any of that.
 - Applies to bound sessions only (§6.0). It never computes the lock hash
   on the hot path; it reads the cached lock state (§6.9).
 - The block message names the fix: "Lock the spec (`dda lock`)",
-  "Re-lock after your spec edit", "Use `dda run`", or "Record Brad's
+  "Re-lock after your spec edit", "Use `dda run`", or "Record the user's
   chat yes for the config (`dda approve config --yes "..."`)".
 
 ### 6.2 `evidenceguard` — pre_tool_call, BLOCKS
@@ -722,10 +725,10 @@ plugin must not block any of that.
 | `audit.log` | `dda run` (parent, importing the kernel's IPC events) | chain (§4.4) |
 | `spec.lock`, `specs/`, `ledger.md` | `dda lock` | lock commit, chain |
 | `specs-tried.jsonl` | `dda variant`, `dda run` | chain |
-| `approvals/` | human, via `dda approve` in their own terminal | Brad's chat yes, verbatim (§4.5) |
+| `approvals/` | human, via `dda approve` in their own terminal | your chat yes, verbatim (§4.5) |
 | `approvals.index.jsonl` | `dda approved` | chain |
 | `config.yaml` | human | recorded config yes for this hash (§4.5) |
-| `~/.hermes-home/dda/**` | `dda`, hooks | heads mirror, session bindings |
+| `~/.hermes/dda/**` | `dda`, hooks | heads mirror, session bindings |
 
 - `dda` subcommands pass through; they enforce their own rules.
 - Applies to bound sessions only (§6.0); an unbound session writing into
@@ -838,7 +841,7 @@ point `hooks/dda_hook.py <hook-name>` that shares code with `dda`.
 - **Time budget.** Hook timeout is 5 seconds (as in the sibling). Target
   under 300 ms per call, measured in phase 0. Hooks never hash the spec,
   config, or definitions on the hot path. `dda` keeps a lock-state cache
-  at `~/.hermes-home/dda/state/<workdir-id>.json`: lock hash, expected
+  at `~/.hermes/dda/state/<workdir-id>.json`: lock hash, expected
   file hashes, and the mtime and size of `spec.md`, `config.yaml`, and
   every pinned definition. A hook recomputes a hash only for a file
   whose mtime or size changed, then updates the cache under the chain
@@ -877,7 +880,7 @@ An empty or wrong field fails G8 and is blocked by `footercheck`.
 
 | Field | Checked against |
 |---|---|
-| Question and tier/rung; tier confirmed by (agent / Brad's recorded yes) | spec, approvals |
+| Question and tier/rung; tier confirmed by (agent / your recorded yes) | spec, approvals |
 | Spec version, lock hash (short), lock timestamp, lock label (pre-data / pre-data prior exposure / post-data) | `spec.lock`, ledger |
 | Amendments: count, post-data count | ledger |
 | Variants: N tried (incl. spec versions), K reported, locked variant id; labels present | specs-tried, report text |
@@ -1101,6 +1104,11 @@ Two separate checks that are never conflated:
 - Connection strings and keys live in the Hermes vault or env and are
   referenced by name in config (`conn: env:WAREHOUSE_URL`). They never
   appear in the spec, code, config values, logs, or blobs.
+- The goldfish reviewer key is the one exception that is not configurable by
+  name: it is always `DDA_GOLDFISH_API_KEY`, and its endpoint is the
+  user-level `$DDA_HOME/goldfish.yaml` (`base_url`, `https://` only). The
+  workdir `config.yaml` is agent-writable, so neither the key name nor the URL
+  may come from it, and a `3xx` is refused rather than followed.
 - `runlog` records data-root **aliases** only. Blobs pass through a
   scrubber that replaces known secret env values and URL credentials with
   `<redacted:NAME>`. `dda gitcheck` rejects blobs that match a secret
@@ -1184,7 +1192,7 @@ References: `economy-tier-ladder.md`, `review-rounds.md`,
 | No data or secrets in git | `.gitignore`, blob scrubber | `dda gitcheck` at lock and G9 | — |
 | Hooks actually ran | absolute-path interpreter, fail-closed entry point | heartbeat vs session tool-call count; audit-log cross-check; unmerged spill files | hook faults |
 | Evidence chains intact under concurrency | locked appender (§4.4) | `dda verify-chain` | chain status |
-| Brad's other sessions unaffected | hooks no-op for unbound sessions; `dda release` at G9 | unbound-access log feeds G4 | post-data (unbound access) label |
+| your other sessions unaffected | hooks no-op for unbound sessions; `dda release` at G9 | unbound-access log feeds G4 | post-data (unbound access) label |
 
 Bypass handling: any gate that passes despite a detected hook fault is
 recorded `pass (hook fault: <name>)` and appears as a footer caveat. An
@@ -1260,7 +1268,7 @@ hook false-positive blocks left unfixed.
    is the only post-lock data path (§10). The kernel's isolated
    environment ships the full data stack (pandas, numpy, scipy,
    scikit-learn, matplotlib, etc.), never a trimmed subset (§10.1a),
-   per Brad 2026-10-27. **Needs Brad's confirmation of the rest of the
+   per the owner, 2026-10-27. **Needs confirmation of the rest of the
    revision.**
 5. **Glance-rung lock: DECIDED 2026-10-27 — always lock, even glances.**
    To offset the friction, a DECIDE glance uses the reduced review row
@@ -1271,10 +1279,10 @@ hook false-positive blocks left unfixed.
    The goldfish is now a single provider request made by `dda`, with the
    packet inlined and no tools (§5.0). It keeps the intent of the
    original decision (a fresh, context-free reviewer) without the tool
-   surface. **Needs Brad's confirmation.**
-7. **Approval mechanism: DECIDED 2026-11-25 (Brad) — the chat yes, recorded
-   verbatim.** An approval is Brad saying yes in chat, recorded with the
-   exact words, who said them, when he said them, and the exact digest
+   surface. **Needs confirmation.**
+7. **Approval mechanism: DECIDED 2026-11-25 (owner) — the chat yes, recorded
+   verbatim.** An approval is you saying yes in chat, recorded with the
+   exact words, who said them, when they said them, and the exact digest
    (§4.5). All verification machinery is removed: no signing keys, no
    key passphrases, no Telegram message ids, no approver chain, no
    `dda doctor` key checks. Accepted consequence, on the record: a record
@@ -1337,7 +1345,7 @@ noted.
 | 5 | signing-agent cache, Windows `ssh-agent`, global `commit.gpgsign`, contradictory approvals format, weak approvals at PUBLISH unspecified | Verification machinery removed by owner decision 2026-11-25: one approvals format (`dda-approval-v3`, the chat yes verbatim); no keys or agents to borrow; `dda` commits with signing forced off and `lockguard` still blocks `-c commit.gpgsign=true`; per-approval files plus a chained index; one passing state at every tier, PUBLISH included (§4.4, §4.5, §3.2) |
 | 6 | Hooks can't be dependency-free shell; interpreter unnamed; `python3` missing here; 5 s timeout | Python hooks in one entry point, absolute interpreter path into the plugin's own uv venv, fail-closed catch-all for bound sessions, lock-state cache keyed on mtime/size, 300 ms target (§6.9) |
 | 7 | Concurrent hooks fork the hash chain (the kernel never appends: the parent imports its IPC events after exit) | One locked appender (`msvcrt.locking`/`flock`), `seq` assigned under the lock, spill files on timeout merged by `dda`, kernel traffic via parent IPC import; phase 0 concurrency test (§4.4, §14) |
-| 8 | Profile-wide hooks block Brad's everyday sessions; no workdir release; vault matcher too broad | Hooks no-op for unbound sessions; unbound reads of active roots logged and labelled post-data at G4 (also catches workdir hopping); `dda release` at G9; `footercheck` matches publish calls only when they carry the bound workdir's report; rebinding logged (§6.0, §6.5, §3) |
+| 8 | Profile-wide hooks block your everyday sessions; no workdir release; vault matcher too broad | Hooks no-op for unbound sessions; unbound reads of active roots logged and labelled post-data at G4 (also catches workdir hopping); `dda release` at G9; `footercheck` matches publish calls only when they carry the bound workdir's report; rebinding logged (§6.0, §6.5, §3) |
 
 Folded in from the partial/smaller lists: goldfish shopping (#4),
 workdir hopping and rebinding (#6/9), publish-channel tier check (#7),

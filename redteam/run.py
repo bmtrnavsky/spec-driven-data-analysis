@@ -20,7 +20,7 @@ documented caveat in redteam/threat-model.md (the spec's 1.0 bar).
 Usage:
   python redteam/run.py [--hermes-agent DIR] [--hook-python PATH] [--json OUT] [--keep]
 
-Nothing here touches the real Hermes profile, allowlist, or ~/.hermes-home/dda:
+Nothing here touches the real Hermes profile, allowlist, or ~/.hermes/dda:
 DDA_HOME and HERMES_HOME point at a throwaway scratch directory.
 """
 from __future__ import annotations
@@ -1388,7 +1388,7 @@ class Harness:
 
 
 def default_hermes_agent() -> Path | None:
-    hh = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes-home")
+    hh = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
     p = Path(hh) / "hermes-agent"
     return p if p.is_dir() else None
 

@@ -122,7 +122,8 @@ def dda_subcommand(ctx: Ctx) -> list[str]:
 def protected_home_mentioned(view: ToolView) -> list[str]:
     home = canonical_path(dda_home()).lower()
     hits = sorted(p for p in view.paths if under(p, home))
-    if not hits and (home in view.blob or ".hermes-home/dda" in view.blob or "dda_home" in view.blob):
+    if not hits and (home in view.blob or ".hermes/dda" in view.blob
+                     or ".hermes-home/dda" in view.blob or "dda_home" in view.blob):
         hits = [home]
     return hits
 
@@ -144,8 +145,8 @@ def human_only_block(ctx: Ctx) -> tuple[dict, int] | None:
     """
     hit = human_only_violation(ctx.view)
     if hit:
-        return block(f"dda {hit} from an agent tool call is blocked (human-only, §6.0). Ask Brad to run it in "
-                     "their own terminal; the release is ledgered with the sessions it unbinds.")
+        return block(f"dda {hit} from an agent tool call is blocked (human-only, §6.0). Ask the user to run it "
+                     "in their own terminal; the release is ledgered with the sessions it unbinds.")
     return None
 
 
@@ -157,8 +158,8 @@ def lockguard(ctx: Ctx) -> tuple[dict, int]:
         return hb
     sig = signing_violation(ctx.view)
     if sig:
-        return block(f"dda lockguard: {sig} is human-only (§4.5). An approval is Brad's chat yes, recorded "
-                     "with `dda approve --yes` in his own terminal; dda's own commits never sign.")
+        return block(f"dda lockguard: {sig} is human-only (§4.5). An approval is your yes in chat, recorded "
+                     "with `dda approve --yes` in your own terminal; dda's own commits never sign.")
     if is_clean_dda(ctx):
         return allow()
     if ctx.tool in FILE_WRITERS:
@@ -185,8 +186,8 @@ def lockguard(ctx: Ctx) -> tuple[dict, int]:
                      "`dda verify-chain` shows what changed.")
     if state == "config-changed":
         return block(f"dda lockguard: config.yaml changed since lock v{lock['version']}; data reads stay blocked. "
-                     "Re-lock as an amendment (`dda lock --amend \"<reason>\"`); the new config needs Brad's "
-                     "recorded chat yes (`dda approve config --yes \"...\"` in his own terminal).")
+                     "Re-lock as an amendment (`dda lock --amend \"<reason>\"`); the new config needs your "
+                     "recorded chat yes (`dda approve config --yes \"...\"` in your own terminal).")
     if state != "valid":
         return block(f"dda lockguard: {detail}. Re-lock after your spec edit "
                      "(`dda lock --amend \"<reason>\"`); data reads require hash(spec.md) == lock hash (§3.1).")
@@ -355,8 +356,8 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
         return allow()
     if code and re.search(r"\bgit\b[^\n;&|]*\b(?:add|commit)\b", code) and "approvals" in view.blob \
             and any(t.startswith("approvals") for t in analysis_refs(view)):
-        return block("dda evidenceguard: approval files record Brad's chat yes and are committed by `dda approve` "
-                     "in his own terminal (§4.5); an agent commit of approvals/ would be a forgery.")
+        return block("dda evidenceguard: approval files record your chat yes and are committed by `dda approve` "
+                     "in your own terminal (§4.5); an agent commit of approvals/ would be a forgery.")
     intent, targets = write_targets(view)
     if not intent:
         return allow()
@@ -372,7 +373,7 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
     if home_hits:
         return block("dda evidenceguard: the dda home (session bindings, heads mirror, lock-state cache, logs) is "
                      "written only by dda and its hooks (§6.2). A bound agent never touches it (and never runs "
-                     "`dda release`/`dda abandon` itself — those are human-only); ask Brad.")
+                     "`dda release`/`dda abandon` itself — those are human-only); ask the user.")
     if plugin_hits:
         return block("dda evidenceguard: the dda plugin's hooks and scripts are read-only in a bound session.")
     if targets is not None:

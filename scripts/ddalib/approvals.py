@@ -1,9 +1,9 @@
-"""Human approval records (spec §4.5) — one model: Brad's chat yes.
+"""Human approval records (spec §4.5) — one model: your chat yes.
 
-An approval is Brad's yes in chat, recorded verbatim. `dda approve <kind>`
+An approval is your yes in chat, recorded verbatim. `dda approve <kind>`
 computes the digest of the exact current content, writes one file
 `.analysis/approvals/<kind>-<digest16>.json` holding the canonical payload,
-the words Brad said, who said them, when he said them, and the digest, and
+the words you said, who said them, when they were said, and the digest, and
 commits that file. That record is the approval, full stop.
 
 There is no signature, no key, no password, no message id, and no approver
@@ -536,9 +536,9 @@ def _retire_tracked_record(wd: Workdir, rel: str, why: str) -> str | None:
 def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
                who: str | None = None, yes: str | None = None,
                when: str | None = None, message: str | None = None) -> dict:
-    """Record Brad's chat yes for the current content and commit the record.
+    """Record your chat yes for the current content and commit the record.
 
-    `yes` is the verbatim words he said and is required: it IS the approval.
+    `yes` is the verbatim words you said and is required: it IS the approval.
     `who` defaults to the single configured approver. `when` is when the yes
     was said (default now); `recorded_at` is the write time. The record
     carries no signature, key, or message id.
@@ -550,7 +550,7 @@ def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
     check_kind_artifact(kind, artifact)
     words = str(yes or "").strip()
     if not words:
-        raise DdaError("an approval IS the chat yes: pass the words Brad said, verbatim, "
+        raise DdaError("an approval IS the chat yes: pass the words you said, verbatim, "
                        'with --yes "..." (there is nothing else to record)')
     if message and _TRAILER_PLANT_RE.search(message):
         raise DdaError("approval notes must not contain `Dda-...:` lines: the note becomes the "
@@ -777,7 +777,7 @@ def verify_approval(wd: Workdir, kind: str, artifact: str | None = None) -> dict
         return fail(ApprovalState.MALFORMED,
                     f"{rel} is a pre chat-yes record with no approval block (who, when, and the "
                     f"exact words): it is not an approval under §4.5. Re-record it with "
-                    f'`dda approve {kind} ... --yes "<Brad\'s words>"`', **extra)
+                    f'`dda approve {kind} ... --yes "<your words>"`', **extra)
     if not _git_ok(wd, "merge-base", "--is-ancestor", sha, "HEAD"):
         return fail(ApprovalState.UNCOMMITTED,
                     f"{rel} is committed as {sha[:12]} but that commit is not on this branch "

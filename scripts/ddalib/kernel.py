@@ -83,6 +83,17 @@ VARIANT_LABELS = ("exploratory", "post-data-locked", "locked")
 # Closed local port for the proxy belt (§10.1b): refused, never routed.
 DEAD_PROXY = "http://127.0.0.1:9"
 
+# The child kernel's environment is an allowlist: OS essentials only. Every
+# DDA_* value it sees is set explicitly in do_run; nothing else crosses from
+# the parent (notably not DDA_GOLDFISH_API_KEY, vault tokens, or mail creds).
+CHILD_ENV_ALLOW = (
+    "PATH", "HOME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE",
+    "TMPDIR", "TMP", "TEMP",
+    # Windows: enough for `sys.executable` to start and import site packages.
+    "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+    "PATHEXT", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+)
+
 RUN_SCRIPT_SUFFIXES = (".py", ".sql")
 
 
@@ -540,17 +551,15 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     policy_path.write_text(policy_bytes.decode("utf-8"), encoding="utf-8", newline="\n")
     events_path.write_text("", encoding="utf-8")
 
-    env = dict(os.environ)
+    # Allowlist, never dict(os.environ): the only parent variables the code
+    # under review inherits are the OS essentials it needs to start. In
+    # particular DDA_GOLDFISH_API_KEY (the reviewer credential) and any
+    # vault/mail/provider secrets never reach it.
+    env = {k: os.environ[k] for k in CHILD_ENV_ALLOW if k in os.environ}
     # Isolated launch: no PYTHONPATH/PYTHONHOME (a swapped `ddalib` on the
     # path would run as the kernel), `-I -P` so the child ignores any
     # ambient path configuration; the bootstrap file path is fixed to this
-    # repo's scripts dir and pins `ddalib` back to it on boot.
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
-    env.pop("PYTHONSAFEPATH", None)
-    # The child never honours DDA_BASELINE_DIR: stub dirs arrive via the
-    # frozen policy (parent-owned), never via the child environment.
-    env.pop(BASELINE_DIR_ENV, None)
+    # repo's scripts dir and pins `ddalib` back to it.
     bootstrap = str(Path(__file__).resolve().parent / "kernel_bootstrap.py")
     env.update({
         "DDA_POLICY_FILE": str(policy_path),
@@ -570,8 +579,10 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
         "DDA_LOCK_HASH": lock_hash,
         "DDA_SEED": str(run_seed),
         "PYTHONHASHSEED": str(run_seed % 4294967296),
-        "HTTP_PROXY": env.get("HTTP_PROXY") or DEAD_PROXY,
-        "HTTPS_PROXY": env.get("HTTPS_PROXY") or DEAD_PROXY,
+        # No proxy is inherited: the child can never be routed through a
+        # proxy chosen by the parent's environment.
+        "HTTP_PROXY": DEAD_PROXY,
+        "HTTPS_PROXY": DEAD_PROXY,
     })
     # Parent-owned baseline preflight: run the SAME startup check the
     # child will run, in an isolated interpreter with the exact child env,

@@ -56,10 +56,10 @@ class DdaError(Exception):
 
 
 def dda_home() -> Path:
-    """`$DDA_HOME`, else `$HERMES_HOME/dda`, else `~/.hermes-home/dda` (spec §4.4, §6.0)."""
+    """`$DDA_HOME`, else `$HERMES_HOME/dda`, else `~/.hermes/dda` (spec §4.4, §6.0)."""
     if os.environ.get("DDA_HOME"):
         return Path(os.environ["DDA_HOME"])
-    hermes_home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes-home")
+    hermes_home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
     return Path(hermes_home) / "dda"
 
 
@@ -221,7 +221,7 @@ def load_config(wd: Workdir) -> dict:
         approvers = []
     else:
         # An approver is a NAME, nothing more (owner order, 2026-11-25):
-        # DDA records Brad's chat yes, so there is no key, fingerprint, or
+        # DDA records the user's chat yes, so there is no key, fingerprint, or
         # channel id to configure. Legacy key fields from older configs are
         # accepted and ignored rather than erroring, so existing workdirs
         # keep loading; nothing reads them any more.
@@ -242,12 +242,13 @@ def load_config(wd: Workdir) -> dict:
         errors.append("goldfish_models must be a list of non-empty model ids")
     else:
         cfg["goldfish_models"] = models
-    key_env = cfg.get("goldfish_api_key_env", "DDA_GOLDFISH_API_KEY")
-    if not isinstance(key_env, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key_env):
-        errors.append("goldfish_api_key_env must be an env var name")
-    base_url = cfg.get("goldfish_base_url", "https://api.openai.com/v1")
-    if not isinstance(base_url, str) or not re.match(r"^https?://", base_url):
-        errors.append("goldfish_base_url must be an http(s) URL")
+    # Provider endpoint and key variable are USER-level settings:
+    # `$DDA_HOME/goldfish.yaml` chooses the https endpoint and the key
+    # variable is fixed to DDA_GOLDFISH_API_KEY (review.goldfish_config).
+    # config.yaml is model-writable, so these two keys are dropped here and
+    # can never choose which secret leaves or where its header goes.
+    cfg.pop("goldfish_api_key_env", None)
+    cfg.pop("goldfish_base_url", None)
     if errors:
         raise DdaError("config.yaml invalid:\n  - " + "\n  - ".join(errors))
     cfg["data_roots"] = roots

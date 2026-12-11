@@ -7,7 +7,7 @@ on stdout, every exit path. A block is printed as
 blocks even if stdout were lost (exit 2 on pre_tool_call = block).
 
 Fail-closed rules (phase 0 asserts every one of these):
-  * unbound session                      -> {} (never block Brad's other work)
+  * unbound session                      -> {} (never block the user's other work)
   * bound session, blocking hook          -> hook logic; any exception -> block
   * payload unparseable / no session id   -> block if any workdir is active, else {}
   * binding file unreadable               -> block
@@ -33,7 +33,7 @@ _SESSION_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
 def _dda_home():
     if os.environ.get("DDA_HOME"):
         return os.environ["DDA_HOME"]
-    hh = os.environ.get("HERMES_HOME") or os.path.join(os.path.expanduser("~"), ".hermes-home")
+    hh = os.environ.get("HERMES_HOME") or os.path.join(os.path.expanduser("~"), ".hermes")
     return os.path.join(hh, "dda")
 
 

@@ -24,19 +24,26 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import chain, ledger, lockhash
-from .layout import DdaError, Workdir, TEMPLATES_DIR, load_config, read_text_lf
+from . import chain, ledger, lockhash, yamlsub
+from .layout import DdaError, Workdir, TEMPLATES_DIR, dda_home, load_config, read_text_lf
 
 FORMAT_PACKET = "dda-packet-v1"
 FORMAT_CALL = "dda-goldfish-v1"
 
 DEFAULT_MAX_TOKENS = 150_000
+# The key variable is fixed, never configurable: a model-writable file must
+# not be able to name which secret leaves the machine (§5.0).
 DEFAULT_KEY_ENV = "DDA_GOLDFISH_API_KEY"
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
+# Where the provider endpoint lives: user-level, under dda_home(), outside
+# any analysis workdir. Keys: `base_url` (https only).
+USER_CONFIG_NAME = "goldfish.yaml"
 DEFAULT_MODEL = "default"
 STUB_ENV = "DDA_GOLDFISH_STUB"
 # The stub transport fakes a passing provider. It exists for tests and the
@@ -158,7 +165,62 @@ def rounds_for(stage: str, tier: str | None, rung: str | None) -> tuple[list[str
     return post_result_rounds(tier, rung)
 
 
+def _https_base_url(value, where: str) -> str:
+    """The provider endpoint, pinned to https:// with a host and no
+    credentials/query/fragment. http:// is refused: the request carries
+    `Authorization: Bearer`, so it never travels in the clear."""
+    if not isinstance(value, str) or not value.strip():
+        raise DdaError(f"{where}: base_url must be an https:// URL")
+    if value != value.strip() or any(c.isspace() or ord(c) < 0x20 for c in value):
+        raise DdaError(f"{where}: base_url must not contain whitespace or control characters")
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme != "https" or not parts.hostname:
+        raise DdaError(f"{where}: base_url must be an https:// URL "
+                       "(http:// and every other scheme are refused)")
+    if parts.username or parts.password:
+        raise DdaError(f"{where}: base_url must not carry credentials")
+    if parts.query or parts.fragment:
+        raise DdaError(f"{where}: base_url must not carry a query or fragment")
+    return value.rstrip("/")
+
+
+def user_goldfish_config(wd: Workdir | None = None) -> dict:
+    """Provider endpoint settings: `$DDA_HOME/goldfish.yaml` only.
+
+    The analysis workdir's `config.yaml` is written by the agent, so it can
+    never choose where the reviewer key is sent. A user config that resolves
+    inside the workdir is refused for the same reason (§5.0).
+    """
+    path = Path(dda_home()) / USER_CONFIG_NAME
+    if wd is not None:
+        try:
+            path.resolve().relative_to(wd.root.resolve())
+        except ValueError:
+            pass
+        else:
+            raise DdaError(f"goldfish provider config must live outside the analysis "
+                           f"workdir (move it out of {wd.root})")
+    if not path.is_file():
+        return {"base_url": DEFAULT_BASE_URL}
+    try:
+        cfg = yamlsub.load_file(path)
+    except yamlsub.YamlSubsetError as exc:
+        raise DdaError(f"{path}: {exc}") from None
+    except OSError as exc:
+        raise DdaError(f"cannot read {path}: {exc}") from None
+    if not isinstance(cfg, dict):
+        raise DdaError(f"{path}: top level must be a mapping")
+    return {"base_url": _https_base_url(cfg.get("base_url", DEFAULT_BASE_URL), str(path))}
+
+
 def goldfish_config(wd: Workdir) -> dict:
+    """Reviewer settings: only size/model choices come from the workdir.
+
+    `goldfish_max_tokens` and `goldfish_models` size the local packet and are
+    harmless. The key variable is fixed (`DDA_GOLDFISH_API_KEY`) and the
+    endpoint comes from `$DDA_HOME/goldfish.yaml`, so a model-edited
+    `config.yaml` can neither pick a secret nor pick where it is sent.
+    """
     cfg = load_config(wd)
     cap = cfg.get("goldfish_max_tokens", DEFAULT_MAX_TOKENS)
     if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
@@ -168,13 +230,12 @@ def goldfish_config(wd: Workdir) -> dict:
         models = []
     if not isinstance(models, list) or not all(isinstance(m, str) and m for m in models):
         raise DdaError("config.yaml: goldfish_models must be a list of non-empty model ids")
-    key_env = cfg.get("goldfish_api_key_env", DEFAULT_KEY_ENV)
-    if not isinstance(key_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key_env):
-        raise DdaError("config.yaml: goldfish_api_key_env must be an env var name")
-    base_url = cfg.get("goldfish_base_url", DEFAULT_BASE_URL)
-    if not isinstance(base_url, str) or not re.match(r"^https?://", base_url):
-        raise DdaError("config.yaml: goldfish_base_url must be an http(s) URL")
-    return {"max_tokens": cap, "models": models, "key_env": key_env, "base_url": base_url.rstrip("/")}
+    # Deliberately NOT read from cfg: `goldfish_api_key_env` and
+    # `goldfish_base_url` in config.yaml are ignored (layout.load_config
+    # drops them too) so they cannot steer the credential.
+    provider = user_goldfish_config(wd)
+    return {"max_tokens": cap, "models": models, "key_env": DEFAULT_KEY_ENV,
+            "base_url": provider["base_url"]}
 
 
 def provider_available(wd: Workdir) -> bool:
@@ -404,27 +465,52 @@ def _stub_response(rounds: list[str], verdict: str) -> tuple[str, str]:
     return body, "stub"
 
 
+class _RedirectRefused(Exception):
+    """A 3xx arrived where a final response was required."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a 3xx: the request carries `Authorization: Bearer`, and
+    urllib's default handler would replay it (and the body) at whatever URL
+    the response names. Refusing is the only safe answer."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise _RedirectRefused(f"HTTP {code} -> {newurl}")
+
+
+def _provider_opener(ctx):
+    """An opener with the no-redirect handler installed for 301/302/303/
+    307/308 (build_opener drops its default redirect handler when given a
+    subclass instance)."""
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+
+
 def _provider_call(cfg: dict, model: str, system: str, user: str) -> tuple[str, str, int, int]:
     stub = _stub_verdict()
     if stub is not None:
         return _stub_response([], stub)  # rounds filled by caller
-    key = os.environ.get(cfg["key_env"], "")
+    key = os.environ.get(DEFAULT_KEY_ENV, "")
     if not key:
-        raise DdaError(f"no provider key reachable ({cfg['key_env']} is unset and no vault entry); "
+        raise DdaError(f"no provider key reachable ({DEFAULT_KEY_ENV} is unset and no vault entry); "
                        "goldfish rounds cannot run — below PUBLISH they degrade to self re-reads "
                        "with a footer caveat; at PUBLISH the analysis parks (§5.0 Fallback)")
-    import ssl as _ssl
+    # Defence in depth: never build a request to a non-https endpoint, even
+    # if a caller hands over a hand-made cfg.
+    base_url = _https_base_url(cfg.get("base_url"), "goldfish provider")
     payload = json.dumps({"model": model,
                           "messages": [{"role": "system", "content": system},
                                        {"role": "user", "content": user}],
                           "temperature": 0}).encode()
-    req = urllib.request.Request(cfg["base_url"] + "/chat/completions", data=payload,
+    req = urllib.request.Request(base_url + "/chat/completions", data=payload,
                                  headers={"Content-Type": "application/json",
                                           "Authorization": f"Bearer {key}"})
-    ctx = _ssl.create_default_context()
+    ctx = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
+        with _provider_opener(ctx).open(req, timeout=120) as resp:
             raw = resp.read()
+    except _RedirectRefused as exc:
+        raise DdaError(f"goldfish provider returned a redirect ({exc}); refusing to follow it "
+                       "and forward the Authorization header — failing closed") from None
     except Exception as exc:
         raise DdaError(f"goldfish provider call failed ({exc}); failing closed") from None
     try:
@@ -667,7 +753,7 @@ def do_review_run(wd: Workdir, stage: str, round_: str | None = None,
         second = any(sum(1 for c in prior if c.get("round") == r) >= 1 for r in fails)
         note = ""
         if second:
-            note = " Second failure in a round is stop-and-ask (§3.2 case 4): park and ask Brad."
+            note = " Second failure in a round is stop-and-ask (§3.2 case 4): park and ask the user."
         raise DdaError(f"goldfish {stage} recorded ({summary}); "
                        f"fix the spec and re-run only the failed round(s) (`--round N`), at most once.{note}")
     return {"stage": stage, "rounds": rounds, "summary": summary, "results": results}

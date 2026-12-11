@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.7 - 2026-12-11
+
+The reviewer credential can no longer be steered by the analysis workdir.
+
+- **The goldfish key variable is fixed.** `dda` reads the key from
+  `DDA_GOLDFISH_API_KEY` only. `goldfish_api_key_env` is gone from
+  `config.yaml`: the file is written by the agent, so it must not be able to
+  name which secret leaves the machine.
+- **The endpoint is a user-level setting.** `goldfish_base_url` now comes from
+  `$DDA_HOME/goldfish.yaml`, which must live outside the workdir. It must be an
+  `https://` URL with no credentials, query, or fragment; `http://` is refused.
+  The same keys in a workdir `config.yaml` are ignored.
+- **Redirects are refused.** The provider request carries
+  `Authorization: Bearer`, so a `3xx` now fails the call closed instead of
+  replaying the header and body at whatever URL the response names.
+- **The kernel child gets an allowlist.** Analysis code runs with `PATH`,
+  `HOME`, `LANG`, the temp vars, a few Windows essentials, and the `DDA_*`
+  values `dda` sets — never a copy of the parent environment, so the reviewer
+  key and other credentials never reach the code under review.
+- **Default home is `~/.hermes/dda`** (was `~/.hermes-home/dda`), matching the
+  Hermes default home. `DDA_HOME` still wins.
+- User-facing hook and CLI text says "you"/"the user" instead of naming one
+  person as the approver.
+
 ## 0.9.6 - 2026-11-26
 
 Every version number now says the same thing.

@@ -28,7 +28,7 @@
         }
       },
       "historic": {
-        "reason": "probe at ea94356^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
+        "reason": "worktree at ea94356^ failed: fatal: invalid reference: ea94356^\n",
         "status": "infeasible"
       },
       "matrix": true,
@@ -39,7 +39,7 @@
         "token": "STICKY-FLIPPED-VULNERABLE"
       },
       "scenario": "pre-I12 no broken-chain pin",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -68,7 +68,7 @@
         }
       },
       "historic": {
-        "reason": "probe at 2391db5^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
         "status": "infeasible"
       },
       "matrix": true,
@@ -79,7 +79,7 @@
         "token": "PREFIX-ACCEPTED-VULNERABLE"
       },
       "scenario": "pre-I6 no anchored append",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -108,9 +108,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "CHAIN-RESTARTED-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_gitclean_chain.py",
@@ -120,7 +119,7 @@
         "token": "CHAIN-RESTARTED-VULNERABLE"
       },
       "scenario": "pre-I6/N6/M7 no fail-closed append",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -149,9 +148,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "CHAIN-RESTARTED-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_gitstash_chain.py",
@@ -161,7 +159,7 @@
         "token": "CHAIN-RESTARTED-VULNERABLE"
       },
       "scenario": "pre-I6/N6/M7 no fail-closed append",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [
@@ -196,7 +194,7 @@
         }
       },
       "historic": {
-        "reason": "probe at c4ede99^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
+        "reason": "worktree at c4ede99^ failed: fatal: invalid reference: c4ede99^\n",
         "status": "infeasible"
       },
       "matrix": false,
@@ -207,7 +205,7 @@
         "token": "PREFIX-ACCEPTED-VULNERABLE"
       },
       "scenario": "pre-M7 no committed checkpoints",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [
@@ -241,7 +239,7 @@
         }
       },
       "historic": {
-        "reason": "probe at c4ede99^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
+        "reason": "worktree at c4ede99^ failed: fatal: invalid reference: c4ede99^\n",
         "status": "infeasible"
       },
       "matrix": false,
@@ -252,7 +250,7 @@
         "token": "ROLLBACK-LAUNDERED-VULNERABLE"
       },
       "scenario": "pre-M7 no committed checkpoints",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -282,9 +280,8 @@
         }
       },
       "historic": {
-        "commit": "d135783^",
-        "rc": 0,
-        "token": "EVALS-UNBOUND-VULNERABLE"
+        "reason": "worktree at d135783^ failed: fatal: invalid reference: d135783^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_rm_corrections_evals.py",
@@ -294,7 +291,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N1 early return",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -316,7 +313,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "hooks.no-N10-gitop-verdict": "d084a818291ccad5cc6f6157aff8c49e47a08d6b305890f3b3202f0782e9db8a"
+          "hooks.no-N10-gitop-verdict": "36b2f6f0339c79795d899d6c14f38d1a17bd8819b487ae0be3483255d0a29607"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -324,9 +321,8 @@
         }
       },
       "historic": {
-        "commit": "b8d8a3c^",
-        "rc": 0,
-        "token": "HOOK-GITOPS-VULNERABLE"
+        "reason": "worktree at b8d8a3c^ failed: fatal: invalid reference: b8d8a3c^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_hook_gitops.py",
@@ -336,7 +332,7 @@
         "token": "HOOK-GITOPS-VULNERABLE"
       },
       "scenario": "pre-N10 no git-op verdict",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -366,7 +362,7 @@
         }
       },
       "historic": {
-        "reason": "probe at d135783^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
+        "reason": "worktree at d135783^ failed: fatal: invalid reference: d135783^\n",
         "status": "infeasible"
       },
       "matrix": true,
@@ -377,7 +373,7 @@
         "token": "G3-LAUNDERED-VULNERABLE"
       },
       "scenario": "pre-N2 no lineage backstop",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -407,7 +403,7 @@
         }
       },
       "historic": {
-        "reason": "probe at d135783^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
+        "reason": "worktree at d135783^ failed: fatal: invalid reference: d135783^\n",
         "status": "infeasible"
       },
       "matrix": true,
@@ -418,7 +414,7 @@
         "token": "G3-LAUNDERED-VULNERABLE"
       },
       "scenario": "pre-N2 no lineage backstop",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -448,9 +444,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "EVALS-UNBOUND-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_filterbranch_evals.py",
@@ -460,7 +455,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -490,9 +485,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "EVALS-UNBOUND-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_gitamend_evals.py",
@@ -502,7 +496,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -532,9 +526,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "EVALS-UNBOUND-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_gitrebase_evals.py",
@@ -544,7 +537,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -574,9 +567,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "EVALS-UNBOUND-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_gitreset_evals.py",
@@ -586,7 +578,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -616,9 +608,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "EVALS-UNBOUND-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_gitupdate_evals.py",
@@ -628,7 +619,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     },
     {
       "cross_flips": [],
@@ -658,9 +649,8 @@
         }
       },
       "historic": {
-        "commit": "2391db5^",
-        "rc": 0,
-        "token": "EVALS-UNBOUND-VULNERABLE"
+        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "status": "infeasible"
       },
       "matrix": true,
       "probe": "n_prefix_evals.py",
@@ -670,7 +660,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "84e92012645dacac207467d66fd032cc5be78eb1"
+      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
     }
   ],
   "version": 1

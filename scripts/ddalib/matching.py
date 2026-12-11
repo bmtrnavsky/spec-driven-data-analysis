@@ -385,7 +385,7 @@ _DDA_NAMES = frozenset({"dda", "dda.cmd", "dda.bat", "dda.exe"})
 _PYTHON_RE = re.compile(r"^(python(3(\.\d+)?)?|py)(\.exe)?$")
 _HUMAN_ONLY_SUBS = frozenset({"release", "abandon", "approve"})
 # `dda_relay relay` (the confirmation relay, §4.5) is human-only the same
-# way `dda approve` is: only Brad runs it, in his own terminal.
+# way `dda approve` is: only the user runs it, in their own terminal.
 _RELAY_SUB = "relay"
 _RELAY_BASES = frozenset({"dda_relay", "dda_relay.py"})
 # In-process approval calls have no argv to parse (probe-G inputs 6-8,
@@ -737,7 +737,7 @@ def _python_c_inners(tokens: list[str]) -> list[str]:
 
 def human_only_violation(view: ToolView) -> str | None:
     """`dda release` / `dda abandon` / `dda approve` / `dda_relay relay` are
-    human-only (§6.0, §4.5): an agent must ask Brad, never run them.
+    human-only (§6.0, §4.5): an agent must ask the user, never run them.
 
     Parses argv like `is_clean_dda_invocation` instead of regexing the blob:
     `dda "approve"` (quoted subcommand) and `dda status && dda release`
@@ -754,7 +754,7 @@ def human_only_violation(view: ToolView) -> str | None:
     `subprocess.call(["dda", "release"])`, which never survives shlex as
     argv) applies to `execute_code` only. Applied to `terminal` it
     false-positives on prose that merely mentions the command
-    (`git commit -m "prep for dda release"`, `echo "ask Brad to run dda
+    (`git commit -m "prep for dda release"`, `echo "ask the user to run dda
     release"`), where the argv parse correctly finds no `dda` invocation.
 
     Two backstops close the relay gaps (probe-G inputs 6-8, 11-12):

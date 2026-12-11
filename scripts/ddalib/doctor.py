@@ -24,7 +24,7 @@ def _check(status: str, name: str, detail: str = "") -> dict:
     return {"status": status, "name": name, "detail": detail}
 
 
-# Approver keys are gone (owner order, 2026-11-25): DDA records Brad's chat
+# Approver keys are gone (owner order, 2026-11-25): DDA records the user's chat
 # yes and never a signature, so there is no key, agent, or signing config to
 # check. The section is kept (empty) so old `doctor` output schemas and the
 # sections the CLI prints do not shift under a reader.

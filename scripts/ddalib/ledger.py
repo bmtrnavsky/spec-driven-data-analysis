@@ -1281,7 +1281,7 @@ def gate_g4(wd: Workdir) -> tuple[bool, str, dict]:
         notes.append("unapproved config disclosed at EXPLORE")
     elif st != V.MISSING.value or not ok:
         if not ok:
-            notes.append(f"data reads block at {tier or 'undeclared tier'} until Brad's chat yes is "
+            notes.append(f"data reads block at {tier or 'undeclared tier'} until your chat yes is "
                          f"recorded for the new config (`dda approve config --yes \"...\"`, "
                          f"then `dda approved config`)")
     return passed, "; ".join(notes), {"label": eff, "exposure": found, "config_approval": st}

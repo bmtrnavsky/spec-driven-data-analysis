@@ -341,7 +341,7 @@ def cmd_approve(args) -> int:
     kind, artifact, workdir = _kind_artifact_workdir(args)
     wd = Workdir.at(workdir or os.getcwd(), args.milestone)
     if not args.yes:
-        raise DdaError("an approval IS the chat yes: pass the words Brad said, verbatim, "
+        raise DdaError("an approval IS the chat yes: pass the words you said, verbatim, "
                        'with --yes "..." (there is nothing else to record)')
     res = approvals.do_approve(wd, kind, artifact=artifact, who=args.who,
                                yes=args.yes, when=args.when, message=args.message)
@@ -725,13 +725,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--milestone")
     s.set_defaults(func=cmd_gitcheck)
 
-    s = sub.add_parser("approve", help="record Brad's chat yes for the current content and commit the record")
+    s = sub.add_parser("approve", help="record the user's chat yes for the current content and commit the record")
     s.add_argument("kind", help=f"approval kind: {', '.join(approvals.KINDS)}")
     s.add_argument("artifact", nargs="?", help="case/definition selector, or the digest itself (digests are computed by dda; free-form tokens are rejected)")
     s.add_argument("workdir", nargs="?")
     s.add_argument("--milestone")
     s.add_argument("--yes", required=True,
-                   help="the words Brad said in chat, verbatim: this IS the approval")
+                   help="the words you said in chat, verbatim: this IS the approval")
     s.add_argument("--who", help="who said yes (default: the single configured approver)")
     s.add_argument("--when", help="when the yes was said: a date (2026-11-22), an ISO date-time, or now (default)")
     s.add_argument("-m", "--message", help="approval note recorded in the approval file")

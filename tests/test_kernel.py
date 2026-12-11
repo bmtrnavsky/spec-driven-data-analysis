@@ -177,12 +177,17 @@ class Base(unittest.TestCase):
 
     def write_variant_script(self, vid="v1", body=None):
         p = self.wd.analysis / "variants" / f"{vid}.py"
-        p.write_text(body if body is not None else (
+        # The kernel's child env is an allowlist, so the parent's DDA_RAW
+        # never crosses the boundary. The script is handed the raw path
+        # directly instead.
+        prologue = ("import os as _os\n"
+                    f"_os.environ.setdefault('DDA_RAW', {self.raw.as_posix()!r})\n")
+        p.write_text(prologue + (body if body is not None else (
             "import csv, os\n"
             "root = os.environ.get('DDA_RAW', '')\n"
             "rows = list(csv.reader(open(os.path.join(root, 'orders.csv'))))\n"
             "os.makedirs('derived', exist_ok=True)\n"
-            "open('derived/out.csv', 'w').write('n=%d\\n' % (len(rows) - 1))\n"),
+            "open('derived/out.csv', 'w').write('n=%d\\n' % (len(rows) - 1))\n")),
             encoding="utf-8", newline="\n")
         return p
 
@@ -301,9 +306,32 @@ class TestKernelRun(Base):
         self.profile()
         self.register("v1")
         sp = self.write_variant_script("v1")
-        os.environ["DDA_RAW"] = str(self.raw)
         rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-poison", seed=7)
         self.assertEqual(rec["returncode"], 0)
+
+    def test_run_child_env_is_an_allowlist(self):
+        # The reviewer key (and every other parent secret) must not reach the
+        # code under review: the kernel env is built from CHILD_ENV_ALLOW,
+        # never from dict(os.environ).
+        os.environ["DDA_GOLDFISH_API_KEY"] = "sk-should-not-cross"
+        os.environ["MAIL_PASSWORD"] = "hunter2-should-not-cross"
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1", body=(
+            "import json, os\n"
+            "os.makedirs('outputs', exist_ok=True)\n"
+            "open('outputs/env.json', 'w').write(json.dumps(dict(os.environ)))\n"))
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-env", seed=3)
+        self.assertEqual(rec["returncode"], 0, rec.get("stderr_tail"))
+        child = json.loads((self.wd.root / "outputs" / "env.json").read_text(encoding="utf-8"))
+        self.assertNotIn("DDA_GOLDFISH_API_KEY", child)
+        self.assertNotIn("MAIL_PASSWORD", child)
+        self.assertIn("PATH", child)
+        self.assertEqual(child.get("DDA_KERNEL_ACTIVE"), "1")
+        for k in ("DDA_IPC_STATUS", "DDA_WORKDIR", "DDA_RUN_ID", "DDA_SEED"):
+            self.assertIn(k, child)
 
     def test_kernel_refuses_evidence_access(self):
         # Locked subprocess: no `.analysis` access at all — reads and
@@ -353,8 +381,6 @@ class TestKernelRun(Base):
         self.profile()
         self.register("v1")
         sp = self.write_variant_script("v1")
-        env_raw = {"DDA_RAW": str(self.raw)}
-        os.environ.update(env_raw)
         rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-kernel", seed=7)
         self.assertEqual(rec["returncode"], 0)
         self.assertEqual(rec["seed"], 7)
@@ -464,7 +490,6 @@ class TestKernelRun(Base):
             "v1", "import os\n"
                    "root = os.environ.get('DDA_RAW', '')\n"
                    "os.remove(os.path.join(root, 'orders.csv'))\n")
-        os.environ["DDA_RAW"] = str(self.raw)
         with self.assertRaises(DdaError) as cm:
             kernel.do_run(self.wd, "v1", str(sp), [], session="s-osremove", seed=1)
         self.assertIn("refused", str(cm.exception))
@@ -480,7 +505,6 @@ class TestKernelRun(Base):
         sp = self.write_variant_script(
             "v1", "import subprocess, sys\n"
                    "subprocess.run([sys.executable, '-c', 'pass'])\n")
-        os.environ["DDA_RAW"] = str(self.raw)
         with self.assertRaises(DdaError) as cm:
             kernel.do_run(self.wd, "v1", str(sp), [], session="s-spawn", seed=1)
         self.assertIn("refused", str(cm.exception))
@@ -508,7 +532,6 @@ class TestKernelRun(Base):
                    "tmp = os.environ['DDA_IPC_STATUS'] + '.forged'\n"
                    "open(tmp, 'w').write(json.dumps(forged))\n"
                    "os.replace(tmp, os.environ['DDA_IPC_STATUS'])\n")
-        os.environ["DDA_RAW"] = str(self.raw)
         rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-forge", seed=1)
         self.assertEqual(rec["returncode"], 0)
         self.assertEqual(sorted(rec["baseline"]), sorted(kernel.BASELINE))
@@ -531,7 +554,6 @@ class TestKernelRun(Base):
                    "open('derived/out.csv', 'w').write('n=%d\\n' % (len(rows) - 1))\n"
                    "open(os.environ['DDA_IPC_STATUS'], 'w').write(\n"
                    "    json.dumps({'ok': True, 'run_id': 'deadbeefcafe', 'baseline': {}}))\n")
-        os.environ["DDA_RAW"] = str(self.raw)
         rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-unbound", seed=1)
         self.assertEqual(rec["returncode"], 0)
         self.assertFalse(rec["status_trusted"])
@@ -602,7 +624,6 @@ class TestG6(Base):
         self.paired_session()
         self.register("v1")
         sp = self.write_variant_script("v1")
-        os.environ["DDA_RAW"] = str(self.raw)
         kernel.do_run(self.wd, "v1", str(sp), [], session="s-g6", seed=3)
         kernel.mark_locked(self.wd, "v1")
         rc, out, err = self.cli("gate", "G6", str(self.wd.root))
@@ -617,7 +638,6 @@ class TestG6(Base):
         self.paired_session()
         self.register("v1")
         sp = self.write_variant_script("v1")
-        os.environ["DDA_RAW"] = str(self.raw)
         kernel.do_run(self.wd, "v1", str(sp), [], session="s-g6b", seed=3)
         kernel.mark_locked(self.wd, "v1")
         runs = [r for r in chain.read_records(ledger.specs_tried(self.wd)) if r.get("type") == "run"]

@@ -2,7 +2,7 @@
 
 Gates call `require(wd, gate)` and nothing else — no gate may call
 `verify_approval` or `config_status` directly. There is one human state,
-RECORDED: Brad's chat yes, recorded verbatim with who, when, and the exact
+RECORDED: your chat yes, recorded verbatim with who, when, and the exact
 digest, which satisfies every gate at every tier, PUBLISH included. Every
 other state (MISSING, UNCOMMITTED, STALE, MALFORMED) fails everywhere.
 There is no unverified-but-passes tier any more: an approval either has a

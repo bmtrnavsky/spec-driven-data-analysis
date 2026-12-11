@@ -30,15 +30,19 @@ publish_channels: {}
 # Example:
 # publish_channels:
 #   vault:
-#     paths: ["C:/Users/bmtrn/vault"]
+#     paths: ["C:/Users/you/vault"]
 #   wordpress:
 #     tool_patterns: ["^mcp__wordpress__.*"]
 
 # Approvers (SPEC §4.5). Human-owned: only a string-match hook guards this
 # block, like the rest of the config. A name is all an approver is — there
 # are no keys, fingerprints, or channel ids anywhere in DDA. An approval is
-# Brad's yes in chat, recorded verbatim with `dda approve --yes`.
+# your yes in chat, recorded verbatim with `dda approve --yes`.
 approvers: []
 # Example:
 # approvers:
-#   - name: brad
+#   - name: you
+
+# Reviewer settings (SPEC §5.0) are NOT in this file: the goldfish key is
+# always DDA_GOLDFISH_API_KEY, and the https endpoint lives in
+# $DDA_HOME/goldfish.yaml, outside the workdir.
