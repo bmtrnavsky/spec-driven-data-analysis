@@ -31,6 +31,37 @@ result.
 It is a plugin: built for Hermes, portable to any agent that can load skill
 files.
 
+## Run the demo
+
+One command, under a minute, no data of your own and no API key:
+
+```bash
+python examples/run_demo.py
+```
+
+It builds a throwaway workdir with its own git repo, locks a short spec before
+the sample data is opened, audits `examples/sample_orders.csv` (one planted
+defect: `order_id` `A-1013` is exported twice), snapshots and fingerprints the
+file, then writes a provenance report and checks it line by line. The run stays
+at EXPLORE, so no approval is needed and nothing is published. Real output:
+
+```text
+lock        v1 6710dfe1d46b — pre-data
+            committed 724c70999bf7 (the lock is a git commit, not a note)
+audit       25 rows — 24 distinct order_id, 1 duplicated (A-1013), 0 blank amount
+            table orders.csv: 5 columns, ~25 rows
+profile     orders.csv sha256 add4615eb126 — 25 rows, 5 columns
+provenance  provenance.md — footer: ok
+chain       chains: ok
+
+demo ok in 6.7s — lock 6710dfe1d46b, defect A-1013 found, footer verified
+```
+
+`demo ok` is a result, not a claim: the script exits non-zero if the lock label,
+the row count, the planted defect, the snapshot hash, the footer, or the chain
+disagrees. `--keep` leaves the workdir on disk. The script runs the same CLI as
+a subprocess and never touches this repo's git history.
+
 ## How it works
 
 One loop per question, or per milestone of a larger analysis:
@@ -177,6 +208,7 @@ committed.
     scripts/dda.cmd       the same commands on Windows
     scripts/ddalib/       gates, evidence chains, the runner, reviews, approvals
     templates/            spec, config, review packet, wayfinder, correction case
+    examples/             60-second demo: sample CSV with one planted defect, plus the lock/audit/provenance script
     skills/correct/       the correction skill used by evals
     hooks/                optional Hermes hook wiring
     tests/                product tiers, adversarial probes, probe certifications
