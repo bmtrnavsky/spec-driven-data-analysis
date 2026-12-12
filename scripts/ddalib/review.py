@@ -228,6 +228,23 @@ def user_goldfish_path() -> Path:
     return _os_user_home() / USER_HOME_SUBDIR / USER_CONFIG_NAME
 
 
+def _user_path(raw: str) -> Path:
+    """Expand a leading `~` against the account's real home, never the environment.
+
+    `Path.expanduser()` honours `$HOME`/`%USERPROFILE%`, the same per-command
+    override channel `user_goldfish_path()` refuses; a `goldfish.yaml` path is
+    only as trustworthy as the resolution that produced it. Only a bare `~`
+    (the current account) is supported — `~other` would reach another user's
+    home, which this credential path has no reason to do.
+    """
+    if raw == "~" or raw.startswith(("~/", "~\\")):
+        rest = raw[1:].lstrip("/\\")
+        return _os_user_home() / rest if rest else _os_user_home()
+    if raw.startswith("~"):
+        raise DdaError("api_key_file: only '~/' is supported, not another user's home")
+    return Path(raw)
+
+
 def _windows_acl_grants_write(path: Path) -> bool:
     """Best effort on Windows: does the DACL grant write to a broad principal?
 
@@ -329,7 +346,7 @@ def user_goldfish_config(wd: Workdir | None = None) -> dict:
     if key_file is not None:
         if not isinstance(key_file, str) or not key_file.strip():
             raise DdaError(f"{path}: api_key_file must be a non-empty path")
-        kp = Path(key_file).expanduser()
+        kp = _user_path(key_file)
         if not kp.is_absolute():
             raise DdaError(f"{path}: api_key_file must be an absolute path (or start with ~)")
         if wd is not None:
@@ -368,7 +385,7 @@ def _read_user_key(provider: dict) -> str:
         return inline.strip()
     key_file = doc.get("api_key_file")
     if isinstance(key_file, str) and key_file.strip():
-        kp = Path(key_file).expanduser()
+        kp = _user_path(key_file)
         _check_user_file_safety(kp)
         try:
             return kp.read_text(encoding="utf-8").strip()
@@ -779,7 +796,9 @@ def _provider_call(cfg: dict, model: str, system: str, user: str) -> tuple[str, 
         raise DdaError(f"goldfish provider returned a redirect ({exc}); refusing to follow it "
                        "and forward the Authorization header — failing closed") from None
     except Exception as exc:
-        raise DdaError(f"goldfish provider call failed ({exc}); failing closed") from None
+        # Exception text can echo the request line, host, or header values;
+        # keep the class name (useful) and nothing else agent-visible.
+        raise DdaError(f"goldfish provider call failed ({type(exc).__name__}); failing closed") from None
     try:
         body = json.loads(raw.decode("utf-8"))
         text = body["choices"][0]["message"]["content"]

@@ -97,7 +97,8 @@ def _scalar(text: str, lineno: int):
     if _FLOAT_RE.match(t):
         return float(t)
     if ": " in t or t.endswith(":"):
-        raise YamlSubsetError(f"line {lineno}: ambiguous plain scalar {t!r}; quote it")
+        # Never echo the scalar: a malformed goldfish.yaml can put the key there.
+        raise YamlSubsetError(f"line {lineno}: ambiguous plain scalar; quote it")
     return t
 
 
@@ -173,7 +174,8 @@ def _parse_map(lines, pos, indent, first_inline=None):
             raise YamlSubsetError(f"line {n}: sequence item where a mapping key was expected")
         m = _KEY_RE.match(body)
         if not m:
-            raise YamlSubsetError(f"line {n}: expected 'key: value', got {body!r}")
+            # Line numbers only: the body may carry a credential value.
+            raise YamlSubsetError(f"line {n}: expected 'key: value'")
         key, rest = m.group(1), m.group(2)
         if key in result:
             raise YamlSubsetError(f"line {n}: duplicate key {key!r}")

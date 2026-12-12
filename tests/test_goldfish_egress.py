@@ -383,6 +383,49 @@ class TestKeySource(Base):
         self.assertNotIn("DDA_GOLDFISH_API_KEY", os.environ)
 
 
+class TestErrorAndPathScrub(Base):
+    """Agent-visible error text never carries a value out of the user's file."""
+
+    def _secret_file(self, path: Path, text: str) -> Path:
+        path.write_text(text, encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+        return path
+
+    def test_tilde_api_key_file_resolves_against_the_account_home(self):
+        # `$HOME`/`%USERPROFILE%` are per-command overrides; a `~` key path
+        # must resolve against the same pinned home the config itself uses.
+        decoy = self.tmp / "decoy-home"
+        decoy.mkdir()
+        self._secret_file(decoy / "reviewer.key", "sk-decoy")
+        self._secret_file(self.userhome / "reviewer.key", "sk-pinned")
+        os.environ["HOME"] = str(decoy)
+        os.environ["USERPROFILE"] = str(decoy)
+        self.write_user_config("api_key_file: ~/reviewer.key\n")
+        cfg = review.goldfish_config(self.wd)
+        self.assertEqual(review.provider_key(cfg), "sk-pinned")
+
+    def test_malformed_yaml_never_echoes_the_value(self):
+        from ddalib import yamlsub
+        for text in ("api_key: sk-secret: oops\n", "sk-secret-in-the-clear\n"):
+            with self.assertRaises(yamlsub.YamlSubsetError) as seen:
+                yamlsub.loads(text)
+            self.assertNotIn("sk-secret", str(seen.exception))
+
+    def test_provider_failure_is_generic(self):
+        self.write_user_config("api_key: sk-secret\n")
+        cfg = review.goldfish_config(self.wd)
+
+        def boom(*_a, **_kw):
+            raise OSError("send failed for https://x.example/?k=sk-secret")
+
+        with mock.patch.object(review, "_provider_opener", side_effect=boom):
+            with self.assertRaises(DdaError) as seen:
+                review._provider_call(cfg, "m", "sys", "user")
+        self.assertNotIn("sk-secret", str(seen.exception))
+        self.assertNotIn("x.example", str(seen.exception))
+
+
 def _a_system_ca_pem() -> str | None:
     """One valid PEM certificate from the OS trust store (for the env test)."""
     if os.name == "nt" and hasattr(ssl, "enum_certificates"):
