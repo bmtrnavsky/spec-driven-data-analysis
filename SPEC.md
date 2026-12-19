@@ -388,7 +388,7 @@ id, no approver chain, and no verification step.
 
 - **What an approval is.** You say yes in chat. The yes is recorded —
   the exact words, who said them, when they said them, and the exact digest
-  approved — with `dda approve <kind> --yes "<words>" [--who brad]
+  approved — with `dda approve <kind> --yes "<words>" [--who <name>]
   [--when 2026-11-22]`. That record **is** the approval, full stop. No gate
   asks for proof of who typed it: the chat holds that, and the record
   points at what was said, by whom, and when.
@@ -427,7 +427,7 @@ id, no approver chain, and no verification step.
   commits of `approvals/`. Those guards keep approval a human act; they
   are slips-prevention, not proof (§0.1).
 - **`dda approved` prints the record.** One line — `RECORDED - chat yes
-  from brad at 2026-11-22` — then the exact words, the digest, and the
+  from <name> at 2026-11-22` — then the exact words, the digest, and the
   commit. It distinguishes only these states:
 
   | State | Meaning | Gates |
@@ -448,9 +448,11 @@ id, no approver chain, and no verification step.
   the embedded payload hashes to its own digest; and that the digest equals
   the current state's digest (an approval of spec v2 does not cover v3).
   It reads no signature, key, channel, or account, and none exists to read.
-- **Approvers in `config.yaml`.** `approvers:` is a display list and the
-  `--who` default: `- name: brad`. When the list is non-empty, `--who` must
-  name one of its entries (case-insensitive; the configured spelling is
+- **Approvers in `config.yaml`.** `approvers:` is a display list of who
+  may say yes, for example `- name: your-name`; it defaults to an empty
+  list. When the list holds exactly one name, `--who` defaults to that
+  name; otherwise `--who` is required. When the list is non-empty, `--who`
+  must name one of its entries (case-insensitive; the configured spelling is
   recorded), so a record cannot attribute a yes to someone who is not an
   approver. No fingerprints, keys, or channel ids are configured, stored,
   or required. The block is human-owned and guarded only by a string-match
@@ -1109,11 +1111,11 @@ Two separate checks that are never conflated:
   appear in the spec, code, config values, logs, or blobs.
 - The goldfish reviewer key and endpoint are the exception that is not
   configurable from the workdir: both live in the user-level
-  `~/.hermes/dda/goldfish.yaml` (`api_key` or `api_key_file`, and `base_url`,
-  `https://` only), resolved from the real OS user home so `DDA_HOME` /
-  `HERMES_HOME` cannot point it at a file the agent wrote. The file must be
-  owned by the current user and not writable by others. The key is read
-  lazily at call time and never exported: `dda` scrubs
+  `~/.hermes/dda/goldfish.yaml` (`api_key` and `base_url`, `https://` only),
+  resolved from the real OS user home so `DDA_HOME` / `HERMES_HOME` cannot
+  point it at a file the agent wrote. The file must be owned by the current
+  user, not writable by others, and not a symlink. The key is read lazily at
+  call time and never exported: `dda` scrubs
   `DDA_GOLDFISH_API_KEY` from its own environment at startup and before any
   kernel spawn, because a child can read `/proc/<ppid>/environ`. The request
   carries no proxy handler (env and registry proxies are ignored) and a pinned

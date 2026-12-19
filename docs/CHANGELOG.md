@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+The reviewer credential can only come from the one file `dda` owns.
+
+- **`api_key_file` is removed.** It let `~/.hermes/dda/goldfish.yaml` name any
+  file on the machine as the reviewer credential, so an arbitrary user-owned
+  file (one a session could get written, or an existing key) became the secret
+  sent to the configured endpoint. The key now lives inline as `api_key:` in
+  that one file; a `goldfish.yaml` that still carries `api_key_file:` is
+  rejected with an error that names the removal.
+- **The user file may not be a symlink.** Its path is fixed, so a link there
+  can only re-point the credential at a file the ownership/mode check never
+  inspected. The value is still re-read at call time, never cached.
+
 ## 0.9.8 - 2026-12-11
 
 The reviewer credential stops leaking by side channel.

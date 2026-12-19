@@ -228,23 +228,6 @@ def user_goldfish_path() -> Path:
     return _os_user_home() / USER_HOME_SUBDIR / USER_CONFIG_NAME
 
 
-def _user_path(raw: str) -> Path:
-    """Expand a leading `~` against the account's real home, never the environment.
-
-    `Path.expanduser()` honours `$HOME`/`%USERPROFILE%`, the same per-command
-    override channel `user_goldfish_path()` refuses; a `goldfish.yaml` path is
-    only as trustworthy as the resolution that produced it. Only a bare `~`
-    (the current account) is supported — `~other` would reach another user's
-    home, which this credential path has no reason to do.
-    """
-    if raw == "~" or raw.startswith(("~/", "~\\")):
-        rest = raw[1:].lstrip("/\\")
-        return _os_user_home() / rest if rest else _os_user_home()
-    if raw.startswith("~"):
-        raise DdaError("api_key_file: only '~/' is supported, not another user's home")
-    return Path(raw)
-
-
 def _windows_acl_grants_write(path: Path) -> bool:
     """Best effort on Windows: does the DACL grant write to a broad principal?
 
@@ -287,8 +270,12 @@ def _check_user_file_safety(path: Path) -> None:
     The reviewer key is only as private as the file that carries it: a
     `goldfish.yaml` another account can rewrite is a key an attacker can
     redirect. POSIX is checked exactly (owner uid, no group/other write);
-    Windows is checked best effort via the DACL.
+    Windows is checked best effort via the DACL. A symlink is refused
+    outright: the path is fixed, so a link there can only re-point the
+    credential at a file this check never inspected.
     """
+    if path.is_symlink():
+        raise DdaError(f"{path} is a symlink; refusing to read the reviewer key through it")
     try:
         st = path.stat()
     except OSError as exc:
@@ -307,6 +294,19 @@ def _check_user_file_safety(path: Path) -> None:
                        "refusing to read the reviewer key from it (chmod 600)")
 
 
+def _reject_api_key_file(doc: dict, path: Path) -> None:
+    """`api_key_file` is gone: the user file may not name any credential path.
+
+    A path in the user file made the reviewer credential an arbitrary
+    user-owned file — anything the session could get written, or any key on
+    the machine, became the secret sent to the endpoint. The key now lives
+    inline in this one file, whose path is fixed.
+    """
+    if "api_key_file" in doc:
+        raise DdaError(f"{path}: api_key_file is not supported (removed, §5.0); "
+                       "put the key in this file as `api_key: <key>`")
+
+
 def user_goldfish_config(wd: Workdir | None = None) -> dict:
     """Provider endpoint + key location: `~/.hermes/dda/goldfish.yaml` only.
 
@@ -314,9 +314,9 @@ def user_goldfish_config(wd: Workdir | None = None) -> dict:
     never choose where the reviewer key is sent. A user config that resolves
     inside the workdir is refused for the same reason (§5.0).
 
-    The key VALUE is never returned here: only the path it lives in. It is
-    read lazily inside the provider call, so config dicts (which end up in
-    error text and logs) never carry the secret.
+    The key VALUE is never returned here: only the fixed path it lives in.
+    It is read lazily inside the provider call, so config dicts (which end up
+    in error text and logs) never carry the secret.
     """
     path = user_goldfish_path()
     if wd is not None:
@@ -327,7 +327,7 @@ def user_goldfish_config(wd: Workdir | None = None) -> dict:
         else:
             raise DdaError(f"goldfish provider config must live outside the analysis "
                            f"workdir (move it out of {wd.root})")
-    out = {"base_url": DEFAULT_BASE_URL, "config_path": str(path), "key_file": ""}
+    out = {"base_url": DEFAULT_BASE_URL, "config_path": str(path)}
     if not path.is_file():
         return out
     _check_user_file_safety(path)
@@ -339,28 +339,12 @@ def user_goldfish_config(wd: Workdir | None = None) -> dict:
         raise DdaError(f"cannot read {path}: {exc}") from None
     if not isinstance(cfg, dict):
         raise DdaError(f"{path}: top level must be a mapping")
+    _reject_api_key_file(cfg, path)
     inline = cfg.get("api_key")
     if inline is not None and (not isinstance(inline, str) or not inline.strip()):
         raise DdaError(f"{path}: api_key must be a non-empty string")
-    key_file = cfg.get("api_key_file")
-    if key_file is not None:
-        if not isinstance(key_file, str) or not key_file.strip():
-            raise DdaError(f"{path}: api_key_file must be a non-empty path")
-        kp = _user_path(key_file)
-        if not kp.is_absolute():
-            raise DdaError(f"{path}: api_key_file must be an absolute path (or start with ~)")
-        if wd is not None:
-            try:
-                kp.resolve().relative_to(wd.root.resolve())
-            except ValueError:
-                pass
-            else:
-                raise DdaError(f"{path}: api_key_file must live outside the analysis workdir")
-        if kp.is_file():
-            _check_user_file_safety(kp)
-        out["key_file"] = str(kp)
     out["base_url"] = _https_base_url(cfg.get("base_url", DEFAULT_BASE_URL), str(path))
-    out["has_key"] = bool((inline and inline.strip()) or (out["key_file"] and Path(out["key_file"]).is_file()))
+    out["has_key"] = bool(inline and inline.strip())
     return out
 
 
@@ -380,17 +364,10 @@ def _read_user_key(provider: dict) -> str:
         raise DdaError(f"cannot read the reviewer key from {path}: {exc}") from None
     if not isinstance(doc, dict):
         return ""
+    _reject_api_key_file(doc, path)
     inline = doc.get("api_key")
     if isinstance(inline, str) and inline.strip():
         return inline.strip()
-    key_file = doc.get("api_key_file")
-    if isinstance(key_file, str) and key_file.strip():
-        kp = _user_path(key_file)
-        _check_user_file_safety(kp)
-        try:
-            return kp.read_text(encoding="utf-8").strip()
-        except OSError as exc:
-            raise DdaError(f"cannot read the reviewer key file {kp}: {exc}") from None
     return ""
 
 
@@ -443,7 +420,6 @@ def goldfish_config(wd: Workdir) -> dict:
     provider = user_goldfish_config(wd)
     return {"max_tokens": cap, "models": models, "key_env": DEFAULT_KEY_ENV,
             "base_url": provider["base_url"], "config_path": provider["config_path"],
-            "key_file": provider.get("key_file", ""),
             "has_key": bool(provider.get("has_key"))}
 
 

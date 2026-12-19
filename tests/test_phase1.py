@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -77,6 +78,22 @@ class TestYamlSubset(unittest.TestCase):
 
     def test_template_parses(self):
         self.assertEqual(yamlsub.load_file(REPO / "templates" / "config.yaml")["version"], 1)
+
+
+class TestDdaHome(unittest.TestCase):
+    def test_fallback_is_hermes_dda(self):
+        # §6.0: DDA_HOME wins, then HERMES_HOME, then `~/.hermes/dda` — the
+        # Hermes home, not the retired `~/.hermes-home` tree.
+        from ddalib import layout
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("DDA_HOME", None)
+            os.environ.pop("HERMES_HOME", None)
+            with mock.patch.object(Path, "home", return_value=Path("/home/u")):
+                self.assertEqual(layout.dda_home(), Path("/home/u/.hermes/dda"))
+            os.environ["HERMES_HOME"] = str(Path("/home/u/.hermes"))
+            self.assertEqual(layout.dda_home(), Path("/home/u/.hermes/dda"))
+            os.environ["DDA_HOME"] = str(Path("/elsewhere/dda"))
+            self.assertEqual(layout.dda_home(), Path("/elsewhere/dda"))
 
 
 class TestConfig(Base):

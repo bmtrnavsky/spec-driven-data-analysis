@@ -155,7 +155,7 @@ from the point where it stopped. The agent never approves its own work.
 
 ```yaml
 base_url: https://api.openai.com/v1
-api_key: sk-...          # or: api_key_file: /absolute/path/to/key
+api_key: sk-...
 ```
 
 ```bash

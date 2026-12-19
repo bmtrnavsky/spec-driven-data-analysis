@@ -70,7 +70,7 @@ def cmd_init(args) -> int:
             print(f"approvers (who may say yes): {', '.join(names)}")
         else:
             print("approvers: none configured — add a display list to .analysis/config.yaml "
-                  "(approvers: then '  - name: brad'); a name is all it holds, §4.5")
+                  "(approvers: then '  - name: your-name'); a name is all it holds, §4.5")
     except DdaError as exc:
         print(f"approvers: could not read ({exc})")
     return 0
@@ -360,7 +360,7 @@ def cmd_approved(args) -> int:
     # Typed state, uppercase for visibility (MISSING, UNCOMMITTED, STALE,
     # MALFORMED, RECORDED). The record always prints who said yes, when, and
     # the exact digest (and the words, when the record has them):
-    # "RECORDED - chat yes from brad at 2026-11-22".
+    # "RECORDED - chat yes from <name> at 2026-11-22".
     print(f"{args.kind} {shown}: {verdict['state'].upper()} - {approvals.method_label(verdict)}")
     if verdict.get("yes"):
         print(f"  yes: \"{verdict['yes']}\"")

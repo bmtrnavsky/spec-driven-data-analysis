@@ -12,6 +12,8 @@ Pins the properties the review asked for:
     ignored) and the TLS context ignores SSL_CERT_FILE/SSL_CERT_DIR
   * the key is read lazily from the user file inside the provider call and is
     scrubbed from the parent environment before any child spawns
+  * `api_key_file` is gone: no user-named path can become the credential, and
+    the one user file is refused if it is a symlink
 
 Run: python -m unittest tests.test_goldfish_egress -v
 """
@@ -351,14 +353,22 @@ class TestKeySource(Base):
         self.assertEqual(text, "ROUND 1: PASS")
         self.assertEqual(cap.req.get_header("Authorization"), "Bearer sk-from-file")
 
-    def test_api_key_file_is_honored(self):
+    def test_api_key_file_is_rejected(self):
+        # The blocking review finding: an arbitrary user-owned file must not
+        # become the reviewer credential. The option is gone, not constrained —
+        # neither the config load nor the call-time re-read may accept it.
         keyfile = self.tmp / "reviewer.key"
         keyfile.write_text("sk-keyfile\n", encoding="utf-8")
         if os.name != "nt":
             os.chmod(keyfile, 0o600)
         self.write_user_config(f"base_url: https://reviewer.example/v1\napi_key_file: {keyfile}\n")
-        cfg = review.goldfish_config(self.wd)
-        self.assertEqual(review.provider_key(cfg), "sk-keyfile")
+        with self.assertRaises(DdaError) as cm:
+            review.goldfish_config(self.wd)
+        self.assertIn("api_key_file", str(cm.exception))
+        self.assertIn("not supported", str(cm.exception))
+        self.assertNotIn("sk-keyfile", str(cm.exception))
+        with self.assertRaises(DdaError):
+            review.provider_key({"config_path": str(review.user_goldfish_path())})
 
     def test_environment_key_alone_is_not_persisted_or_required(self):
         # No environment key anywhere: the file is enough.
@@ -392,18 +402,31 @@ class TestErrorAndPathScrub(Base):
             os.chmod(path, 0o600)
         return path
 
-    def test_tilde_api_key_file_resolves_against_the_account_home(self):
-        # `$HOME`/`%USERPROFILE%` are per-command overrides; a `~` key path
-        # must resolve against the same pinned home the config itself uses.
-        decoy = self.tmp / "decoy-home"
-        decoy.mkdir()
-        self._secret_file(decoy / "reviewer.key", "sk-decoy")
-        self._secret_file(self.userhome / "reviewer.key", "sk-pinned")
-        os.environ["HOME"] = str(decoy)
-        os.environ["USERPROFILE"] = str(decoy)
-        self.write_user_config("api_key_file: ~/reviewer.key\n")
-        cfg = review.goldfish_config(self.wd)
-        self.assertEqual(review.provider_key(cfg), "sk-pinned")
+    def test_an_arbitrary_credential_file_is_never_read(self):
+        # A key that lives elsewhere on the machine is not a reviewer key: no
+        # value the user file names — absolute, `~`-relative, or bare `~` —
+        # may turn another file into the credential.
+        stolen = self._secret_file(self.tmp / "stolen.key", "sk-stolen")
+        self._secret_file(self.userhome / "stolen.key", "sk-home-stolen")
+        for value in (str(stolen), "~/stolen.key"):
+            self.write_user_config(f"api_key_file: {value}\n")
+            with self.assertRaises(DdaError):
+                review.provider_key({"config_path": str(review.user_goldfish_path())})
+            self.assertNotIn("DDA_GOLDFISH_API_KEY", os.environ)
+
+    def test_a_symlinked_user_config_is_refused(self):
+        # The path is fixed, so a link there can only re-point the credential
+        # at a file the ownership/mode check never inspected.
+        target = self._secret_file(self.tmp / "elsewhere.yaml", "api_key: sk-linked\n")
+        link = Path(review.user_goldfish_path())
+        link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not permitted for this account")
+        with self.assertRaises(DdaError) as cm:
+            review.goldfish_config(self.wd)
+        self.assertIn("symlink", str(cm.exception))
 
     def test_malformed_yaml_never_echoes_the_value(self):
         from ddalib import yamlsub

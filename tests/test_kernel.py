@@ -315,6 +315,7 @@ class TestKernelRun(Base):
         # never from dict(os.environ).
         os.environ["DDA_GOLDFISH_API_KEY"] = "sk-should-not-cross"
         os.environ["MAIL_PASSWORD"] = "hunter2-should-not-cross"
+        os.environ["AWS_SECRET_ACCESS_KEY"] = "aws-secret-should-not-cross"
         self.stub_baseline()
         self.lock()
         self.profile()
@@ -328,6 +329,7 @@ class TestKernelRun(Base):
         child = json.loads((self.wd.root / "outputs" / "env.json").read_text(encoding="utf-8"))
         self.assertNotIn("DDA_GOLDFISH_API_KEY", child)
         self.assertNotIn("MAIL_PASSWORD", child)
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", child)
         self.assertIn("PATH", child)
         self.assertEqual(child.get("DDA_KERNEL_ACTIVE"), "1")
         for k in ("DDA_IPC_STATUS", "DDA_WORKDIR", "DDA_RUN_ID", "DDA_SEED"):
