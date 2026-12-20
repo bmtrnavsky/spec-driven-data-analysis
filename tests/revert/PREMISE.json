@@ -313,7 +313,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "hooks.no-N10-gitop-verdict": "36b2f6f0339c79795d899d6c14f38d1a17bd8819b487ae0be3483255d0a29607"
+          "hooks.no-N10-gitop-verdict": "ae601dc38c1efa38d597f0e1da3ac27a4fc737b584fb69f9525c05f6f580ddc9"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -321,8 +321,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at b8d8a3c^ failed: fatal: invalid reference: b8d8a3c^\n",
-        "status": "infeasible"
+        "commit": "b8d8a3c^",
+        "rc": 0,
+        "token": "HOOK-GITOPS-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_hook_gitops.py",
@@ -332,7 +333,7 @@
         "token": "HOOK-GITOPS-VULNERABLE"
       },
       "scenario": "pre-N10 no git-op verdict",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "51b4c9a8c1bd7e0201494cb735ca6e0b170c6ec0"
     },
     {
       "cross_flips": [],
