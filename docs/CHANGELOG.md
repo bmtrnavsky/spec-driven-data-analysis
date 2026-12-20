@@ -24,6 +24,15 @@ The reviewer credential can only come from the one file `dda` owns.
   (bound with no heartbeat, so the hooks are not installed in this profile),
   or `hooks: not checked (session unbound)`. `--json` carries the same under
   `this_session`. Advisory: G6 stays the check.
+- **The orchestrator skill ships.** `skills/spec-driven-data-analysis/SKILL.md`
+  offers DDA once on a data task, routes to a designated analyst agent when one
+  exists, otherwise binds this session with `dda start` and requires
+  `dda status` to show `hooks: seen` before any data read. It never runs
+  `dda approve` / `release` / `abandon` for the user and allows no data reads
+  in subagents. Registered by the existing `skills/*/SKILL.md` loop, no
+  `__init__.py` change. SPEC §12 and the README now give the plugin's real
+  namespace (`spec-driven-data-analysis:<skill>`) and skill path instead of the
+  old `disciplined-data-analysis` ones.
 
 ## 0.9.8 - 2026-12-11
 

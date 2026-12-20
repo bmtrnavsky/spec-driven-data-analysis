@@ -1163,14 +1163,15 @@ Two separate checks that are never conflated:
 
 ## 12. Skills
 
-Namespaced `disciplined-data-analysis:<skill>`, plus an orchestrator
-`disciplined-data-analysis` that holds the stage map. Layout mirrors the
-sibling: `skills/*/SKILL.md`, `plugins/disciplined-data-analysis/SKILL.md`,
-`references/`, `templates/`, and `scripts/dda`.
+Namespaced `spec-driven-data-analysis:<skill>`, plus an orchestrator
+`spec-driven-data-analysis` that holds the stage map, at
+`skills/spec-driven-data-analysis/SKILL.md`. Layout mirrors the
+sibling: `skills/*/SKILL.md`, `references/`, `templates/`, and `scripts/dda.py`
+(`scripts/dda.cmd` on Windows).
 
 | Skill | Owns | Key rule |
 |---|---|---|
-| `disciplined-data-analysis` (orchestrator) | stage map, gates, friction contract, `dda start` / `dda release` | no data before lock; scripts check, agents don't grade themselves; hooks bite only bound sessions |
+| `spec-driven-data-analysis` (orchestrator) | stage map, gates, friction contract, `dda start` / `dda release` | no data before lock; scripts check, agents don't grade themselves; hooks bite only bound sessions |
 | `intake` | stage 0 | question + decision in one sentence each |
 | `define` | stages 1–2, spec template, rung/tier, prior exposure | metrics by pin only; tier triggers apply |
 | `definitions` | registry lookup and proposals | agent never edits the registry |

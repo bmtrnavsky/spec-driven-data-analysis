@@ -217,6 +217,15 @@ Sibling project:
 applies the same discipline to code: define before building, test before
 shipping, verify before claiming done.
 
+## Several agents, or one
+
+If one agent is your data analyst, install the hooks in **that** agent's profile
+only — `dda install` prints the block. Routers and other agents need only the
+plugin, so they can load the orchestrator skill. With a single agent, install
+the hooks there. Plugin skills may show up in your agent's skill index by name
+only, so add one line to each agent's instructions: "On any data task, load
+`spec-driven-data-analysis:spec-driven-data-analysis` first."
+
 ## Layout
 
 Python 3.11 or newer, standard library only. A workdir (the folder holding one
@@ -231,6 +240,7 @@ committed.
     templates/            spec, config, review packet, wayfinder, correction case
     examples/             60-second demo: sample CSV with one planted defect, plus the lock/audit/provenance script
     skills/correct/       the correction skill used by evals
+    skills/spec-driven-data-analysis/  the orchestrator skill: offer, route, bind
     hooks/                optional Hermes hook wiring
     tests/                product tiers, adversarial probes, probe certifications
     redteam/              prevention harness; GREEN means every prevention held

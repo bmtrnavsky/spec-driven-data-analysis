@@ -7,6 +7,7 @@ matched cases, and `dda packet` carries only *matched* review questions
 
 Run: DDA_TEST_MODE=1 python -m unittest tests.test_phase9
 """
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -188,6 +189,36 @@ class TestPhase9Files(unittest.TestCase):
         body = skill.read_text(encoding="utf-8")
         self.assertIn("mechanical", body.lower())
         self.assertIn("evals match", body)
+
+    def test_orchestrator_skill(self):
+        skill = REPO / "skills" / "spec-driven-data-analysis" / "SKILL.md"
+        self.assertTrue(skill.is_file(), "SPEC §12 orchestrator skill is missing")
+        body = skill.read_text(encoding="utf-8")
+        front = body.split("---")[1]  # YAML front matter, fences stripped
+        names = [ln.split(":", 1)[1].strip() for ln in front.splitlines()
+                 if ln.startswith("name:")]
+        self.assertEqual(names, ["spec-driven-data-analysis"],
+                         "front-matter name must equal the folder name")
+
+        class Ctx:
+            def __init__(self):
+                self.skills = {}
+
+            def register_skill(self, name, path):
+                self.skills[name] = path
+
+        ctx = Ctx()
+        spec = importlib.util.spec_from_file_location("sdda_plugin", REPO / "__init__.py")
+        assert spec and spec.loader
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        plugin.register(ctx)
+        self.assertIn("spec-driven-data-analysis", ctx.skills)
+        self.assertIn("correct", ctx.skills)
+
+        for needle in ("dda start", "dda status", "hooks: seen", "hooks: NOT seen",
+                       "subagent"):
+            self.assertIn(needle, body, needle)
 
 
 if __name__ == "__main__":
