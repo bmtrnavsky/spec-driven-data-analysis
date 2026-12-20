@@ -311,6 +311,40 @@ class TestDeviations(Base):
         self.assertTrue([p for p in footer.check(self.wd, wrong) if "deviations" in p.lower()])
         self.assertTrue([p for p in footer.check(self.wd, footer.remove_footer(text))])
 
+    def _self_rounds(self, rounds=("1", "2", "3", "4", "5")):
+        d = self.wd.analysis / "reviews" / "self"
+        d.mkdir(parents=True, exist_ok=True)
+        for r in rounds:
+            (d / f"teardown-round{r}.md").write_text(f"round {r} re-read\n", encoding="utf-8")
+
+    def test_footer_read_does_not_write_a_deviation(self):
+        """A footer read runs the gate chain for the signoff digest. If that
+        read records the teardown fallback, the count it just read goes stale
+        and `dda report` refuses its own fresh skeleton (0.9.10 walk-through)."""
+        from ddalib import footer
+        self.approve_plan()
+        self.lock()
+        self._self_rounds()
+        before = len(deviations.read(self.wd))
+        footer.skeleton(self.wd)
+        footer.expected(self.wd)
+        self.assertEqual(len(deviations.read(self.wd)), before)
+        text = footer.skeleton(self.wd)
+        self.assertEqual([p for p in footer.check(self.wd, text) if "deviation" in p], [])
+
+    def test_gate_g3_records_the_self_read_fallback(self):
+        """The degraded teardown is still recorded — by the gate call."""
+        self.approve_plan()
+        self.lock()
+        self._self_rounds()
+        rc, out = self.cli("gate", "G3")
+        self.assertEqual(rc, 0, out)
+        devs = [d["what"] for d in deviations.read(self.wd)]
+        self.assertTrue(any("self re-read" in w for w in devs), devs)
+        self.cli("gate", "G3")  # idempotent: one entry, not two
+        devs = [d["what"] for d in deviations.read(self.wd)]
+        self.assertEqual(sum("self re-read" in w for w in devs), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

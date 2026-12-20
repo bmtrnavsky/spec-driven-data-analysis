@@ -217,6 +217,11 @@ def cmd_gate(args) -> int:
             ledger.write_wayfinder(wd, gate, passed, reason)
         passed, reason, _info = res["verdicts"][g]
         print(f"{g}: {'pass' if passed else 'fail'} — {reason}")
+        if g == "G3" and passed and (_info or {}).get("self_read_fallback"):
+            # §7.3: dda records the degraded teardown itself — at the gate call,
+            # so a footer/report read stays pure and its count cannot go stale.
+            from . import gates7 as _gates7
+            _gates7.note_self_read_fallback(wd)
         if passed:
             return 0
         # §7.2: dda names the breakage so the agent (and the user) know whether

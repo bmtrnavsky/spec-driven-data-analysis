@@ -167,8 +167,9 @@ def goldfish_calls_gate(wd: Workdir, stage: str,
     return problems, notes
 
 
-def _note_self_read_fallback(wd: Workdir) -> None:
-    """Record the teardown fallback once (§7.3): the report and footer say so."""
+def note_self_read_fallback(wd: Workdir) -> None:
+    """Record the teardown fallback once (§7.3): the report and footer say so.
+    Called by `dda gate G3` — never from a read path."""
     from . import deviations as _deviations
     try:
         for r in _deviations.read(wd):
@@ -199,6 +200,10 @@ def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
     problems: list[str] = []
     notes: list[str] = [f"tier {comp.tier}, rung {comp.rung}, rounds {','.join(rounds)}"]
     major = ""
+    # A degraded teardown is a typed fact, not a write: reading a footer runs
+    # this gate, and evidence a read mutates is evidence it can contradict.
+    # `dda gate G3` records the deviation (cli.cmd_gate).
+    degraded = False
     # Lineage-wide (M2): every epoch counts toward the cap and the pass.
     calls = existing_calls(wd, STAGE)
     has_history = bool(calls)
@@ -227,7 +232,7 @@ def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
                                 f"round(s) {', '.join(missing)} (footer must carry the caveat, §5.0)")
             else:
                 notes.append("no provider key: degraded to self re-reads with footer caveat (§5.0)")
-                _note_self_read_fallback(wd)
+                degraded = True
     else:
         probs, nts = goldfish_calls_gate(wd, STAGE, calls, rounds)
         problems.extend(probs)
@@ -257,11 +262,11 @@ def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
             problems.append("; ".join(req_notes) + " (§3.2 case 2/9: parks at PUBLISH)")
             major = str((req_info or {}).get("major") or "") or major
     if problems:
-        info = {"rounds": rounds}
+        info = {"rounds": rounds, "self_read_fallback": degraded}
         if major:
             info["major"] = major
         return False, "G3 fail: " + "; ".join(problems[:6]), info
-    return True, "G3 pass: " + "; ".join(notes), {"rounds": rounds}
+    return True, "G3 pass: " + "; ".join(notes), {"rounds": rounds, "self_read_fallback": degraded}
 
 
-__all__ = ["gate_g3", "goldfish_calls_gate", "STAGE"]
+__all__ = ["gate_g3", "goldfish_calls_gate", "note_self_read_fallback", "STAGE"]
