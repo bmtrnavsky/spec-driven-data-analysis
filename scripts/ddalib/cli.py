@@ -82,6 +82,16 @@ def cmd_status(args) -> int:
         print(json.dumps(st, indent=2, sort_keys=True))
         return 0
     print(f"dda home: {st['dda_home']}")
+    ts = st.get("this_session")
+    if ts:
+        print(f"this session: {ts['id']} -> {ts['workdir']}" if ts["workdir"] else f"this session: {ts['id']} (unbound)")
+        if ts["hooks_seen"] is None:
+            print("hooks: not checked (session unbound)")
+        elif ts["hooks_seen"]:
+            print("hooks: seen")
+        else:
+            print("hooks: NOT seen — guardrails are not running for this session; add the block from "
+                  "`dda install` to this profile's config.yaml")
     if not st["active"]:
         print("active workdirs: none")
     for wid, w in sorted(st["active"].items()):

@@ -190,4 +190,14 @@ def status() -> dict:
             b = _read_json(f, None)
             if isinstance(b, dict):
                 sessions.append(b)
-    return {"dda_home": str(dda_home()), "active": reg["workdirs"], "sessions": sessions}
+    st = {"dda_home": str(dda_home()), "active": reg["workdirs"], "sessions": sessions}
+    sid = os.environ.get("HERMES_SESSION_ID") or ""
+    if sid:
+        from . import ledger
+        try:
+            b = get_binding(sid)
+        except DdaError:
+            b = None
+        st["this_session"] = {"id": sid, "workdir": (b or {}).get("workdir"),
+                              "hooks_seen": ledger.heartbeat_log(sid).is_file() if b else None}
+    return st

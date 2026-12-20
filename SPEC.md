@@ -639,6 +639,13 @@ plugin must not block any of that.
   tool input matches a root declared by an **active** workdir, it appends
   a line (session id, tool, alias, time) to
   `~/.hermes/dda/unbound-access.log`. It never blocks.
+- **The binding call runs unbound.** A session's first call is
+  `dda start <workdir>`, and every hook judges it before the binding
+  exists. `runlog` does not count a clean `dda start` as unbound
+  access: the call binds the session and never opens a data root, even
+  when a root sits directly inside the workdir (`<wd>/data`) so that
+  naming `<wd>` names the root's parent. Anything else on the command
+  line (`&&`, a pipe, `background: true`) is still logged.
 - **Detection instead.** G4 reads the unbound-access log. A read of one
   of the lock's aliases after the workdir was registered labels the lock
   **post-data (unbound access)**, and the footer names the sessions. The
@@ -856,6 +863,13 @@ point `hooks/dda_hook.py <hook-name>` that shares code with `dda`.
 `dda doctor` checks hook registration, the interpreter path, the
 active-workdir list, and that the heartbeat is live. It checks no keys:
 approvals carry none (§4.5).
+
+`dda status` prints, for the current session, `this session: <id> ->
+<workdir>` and one hooks line: `hooks: seen` (a heartbeat exists for
+this bound session), `hooks: NOT seen` (bound with no heartbeat, so the
+hooks are not running in this profile), or `hooks: not checked (session
+unbound)`. It is advisory — G6 (§6.8) is the check — but it turns a
+missing hook config into a stop on the first `dda status`.
 
 ## 7. Human-owned definitions
 

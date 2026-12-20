@@ -16,7 +16,7 @@ from unittest import mock
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
-from ddalib import binding, cli, hookentry, lockhash, yamlsub  # noqa: E402
+from ddalib import binding, chain, cli, hookentry, ledger, lockhash, yamlsub  # noqa: E402
 from ddalib.layout import DdaError, Workdir, load_config  # noqa: E402
 
 SPEC = """# Analysis spec
@@ -248,6 +248,24 @@ class TestBindingAndCli(Base):
         self.assertNotEqual(rc, 0)
         rc, _, _ = self.run_cli("start", str(self.wd.root), "--session", "s", "--milestone", "nope")
         self.assertNotEqual(rc, 0)
+
+    def test_status_reports_this_session_and_hooks(self):
+        # §6.9: the call-2 stop when the guardrails are not running in this profile.
+        os.environ["HERMES_SESSION_ID"] = "s-1"
+        rc, out, _ = self.run_cli("status")
+        self.assertEqual(rc, 0)
+        self.assertIn("this session: s-1 (unbound)", out)
+        self.assertIn("hooks: not checked (session unbound)", out)
+        self.run_cli("start", str(self.wd.root), "--session", "s-1")
+        rc, out, _ = self.run_cli("status")
+        self.assertIn(f"this session: s-1 -> {self.wd.root}", out)
+        self.assertIn("hooks: NOT seen", out)
+        chain.append(ledger.heartbeat_log("s-1"), {"type": "hook", "hook": "runlog", "decision": "logged"})
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("hooks: seen", out)
+        rc, out, _ = self.run_cli("status", "--json")
+        st = json.loads(out)
+        self.assertEqual(st["this_session"], {"id": "s-1", "hooks_seen": True, "workdir": str(self.wd.root)})
 
     def test_init_refuses_reinit(self):
         rc, _, _ = self.run_cli("init", str(self.wd.root))

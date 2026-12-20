@@ -13,6 +13,17 @@ The reviewer credential can only come from the one file `dda` owns.
 - **The user file may not be a symlink.** Its path is fixed, so a link there
   can only re-point the credential at a file the ownership/mode check never
   inspected. The value is still re-read at call time, never cached.
+- **An unbound `dda start` is not unbound data access.** The binding call is a
+  session's first tool call, so the hooks judge it before the binding exists.
+  `runlog` no longer logs a clean `dda start <wd>` as a root match when a data
+  root sits directly inside the workdir (`<wd>/data`, the demo layout) and the
+  call names its parent. A chained or piped call, and `background: true`, are
+  still logged.
+- **`dda status` says whether the guardrails are running.** For the current
+  session it prints the binding and one of `hooks: seen`, `hooks: NOT seen`
+  (bound with no heartbeat, so the hooks are not installed in this profile),
+  or `hooks: not checked (session unbound)`. `--json` carries the same under
+  `this_session`. Advisory: G6 stays the check.
 
 ## 0.9.8 - 2026-12-11
 
