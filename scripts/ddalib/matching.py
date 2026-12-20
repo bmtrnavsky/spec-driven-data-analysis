@@ -176,6 +176,36 @@ def decoded_tokens(texts: list[str], limit: int = 50) -> list[str]:
     return out
 
 
+# Tools that cannot read files: the parent-directory rule never applies to
+# them (G-b). A kanban comment or a todo that names the workdir is not a read;
+# an unknown tool still counts (default-deny).
+NON_FILE_TOOLS = ("kanban_", "todo", "clarify", "memory", "hindsight_", "send_message")
+
+# Recursive or glob reads expose the entries of the directory they run in,
+# even when that directory was only set as the working directory (G-a).
+_RECURSIVE_READ = re.compile(
+    r"(?:(?:^|[\s;&|(`])(?:find|rg|fd)\b"
+    r"|(?:^|[\s;&|(`])(?:ls|dir|grep|get-childitem|gci)\b[^;&|\n]*(?:\s-[a-zA-Z]*[rR]\b|\s/s\b|--recursive)"
+    r"|\*|\bos\.walk\s*\(|\bglob\s*\(|\brglob\s*\(|\blistdir\s*\(|\bscandir\s*\()",
+    re.IGNORECASE)
+
+# Shell forms that only SET a working directory (G-a): their path names no
+# file the call reads.
+_CWD_SETTER = re.compile(
+    r"(?:^|[\s;&|(`])(?:cd|pushd|chdir|set-location|sl)\s+(?P<dir>[^\s;&|`)]+)"
+    r"|\bgit\b(?:\s+-c\s+\S+)*\s+-C\s*(?P<gitdir>[^\s;&|`)]+)",
+    re.IGNORECASE)
+
+
+def strip_cwd_setters(text: str) -> str:
+    """Drop `cd X` / `pushd X` / `git -C X` arguments: they read nothing (G-a)."""
+    return _CWD_SETTER.sub(" ", text)
+
+
+def non_file_tool(tool: str) -> bool:
+    return (tool or "").strip().lower().startswith(NON_FILE_TOOLS)
+
+
 # ---------- tool-input view ----------
 
 class ToolView:
@@ -214,6 +244,34 @@ class ToolView:
         p = self.input.get("path") or self.input.get("file_path")
         return canon(p, self.cwd) if isinstance(p, str) else None
 
+    def _parent_named(self, par: str) -> bool:
+        """Does this call name the parent directory `par` itself? (§6.1)
+
+        Naming a data root's parent exposes that root's entries, so it counts
+        as touching the root. A path used only to SET the working directory
+        does not count — the tool's `workdir` field and `cd`/`pushd`/`git -C`
+        arguments (G-a) — unless the same call does a recursive or glob read,
+        which lists the parent anyway. Tools that cannot read files never
+        match (G-b).
+
+        A bare `.`/`..` token is not a parent naming: relative to a working
+        directory the call set itself, it means the workdir, and the trial's
+        `cd <wd> && dda start .` is not a data read.
+        """
+        if non_file_tool(self.tool):
+            return False
+        texts = string_leaves({k: v for k, v in self.input.items() if k != "workdir"})
+        if not _RECURSIVE_READ.search("\n".join(texts)):
+            texts = [strip_cwd_setters(t) for t in texts]
+        for t in texts:
+            for tok in _TOKEN_SPLIT.split(t):
+                tok = tok.strip("'\"")
+                if "/" not in tok and "\\" not in tok:
+                    continue
+                if canon(tok, self.cwd) == par:
+                    return True
+        return False
+
     def mentions_path(self, prefix: str, include_parent: bool = False) -> bool:
         """Does the call mention `prefix` (or a path under it)?
 
@@ -229,12 +287,8 @@ class ToolView:
         variants = list(_path_variants(prefix))
         if include_parent:
             par = parent_dir(pre)
-            if par and par in self.paths:
+            if par and self._parent_named(par):
                 return True
-            if par:
-                par_variants = _path_variants(par)
-                if any(_dir_token_contains(self.blob, v) for v in par_variants):
-                    return True
         return any(_boundary_contains(self.blob, v) for v in variants)
 
 

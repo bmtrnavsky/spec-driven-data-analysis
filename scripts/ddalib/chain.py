@@ -465,7 +465,10 @@ def verify(path) -> list[str]:
     if problems:
         return problems
     if heads is None:
-        problems.append(f"{path.name}: no heads mirror ({heads_path(path).name}); file was not written by the appender")
+        problems.append(f"{path.name}: no heads mirror ({heads_path(path).name}) under DDA_HOME "
+                        f"{dda_home()} — this workdir's chains were written under a different "
+                        f"DDA_HOME (e.g. another profile's plugin copy); run dda from that copy, "
+                        f"or restore the mirror (§3.2 case 8)")
     else:
         hs, hh = heads.get("seq"), heads.get("hash")
         if not isinstance(hs, int) or hs < 1:

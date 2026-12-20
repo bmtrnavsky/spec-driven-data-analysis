@@ -161,16 +161,26 @@ def schema_of(sig: dict):
 
 _TOL_RE = re.compile(r"^(relative|absolute)\s+([0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?|\.[0-9]+(?:[eE][-+]?[0-9]+)?)\s*$")
 _PER_PATH_RE = re.compile(r"^(\S+?)\s*:\s*(relative|absolute)\s+(\S+)\s*$")
+# After the grammar token, prose is allowed: `exact — integer counts must
+# match`, `relative 1e-6 (float columns drift)`. The kind and the number come
+# only from the grammar, so prose can never loosen the tolerance (D2).
+_TOL_PROSE = re.compile(r"\s+[—–\-:;,(\[]")
 _NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
 def parse_tolerance(text: str) -> tuple[str, float | None]:
-    """Global reproduction tolerance: ('exact', None) or (kind, eps)."""
+    """Global reproduction tolerance: ('exact', None) or (kind, eps).
+
+    Only the grammar token counts: `exact`, or `relative`/`absolute <eps>`.
+    Prose after a separator (`—`, `-`, `:`, `,`, `(`) is ignored, so a spec
+    can explain the tolerance without changing it (D2).
+    """
     line = (text or "").strip().splitlines()
     first = line[0].strip() if line else ""
-    if not first or first.lower() == "exact":
+    grammar = _TOL_PROSE.split(first, 1)[0].strip().rstrip(".")
+    if not grammar or grammar.lower() == "exact":
         return "exact", None
-    m = _TOL_RE.match(first)
+    m = _TOL_RE.match(grammar)
     if not m:
         raise ToleranceError(f"bad Reproduction tolerance {first!r}: want `exact`, "
                        f"`relative <eps>`, or `absolute <eps>` (one per-output line `path: <kind> <eps>` also allowed)")

@@ -718,12 +718,19 @@ def runlog(ctx: Ctx) -> tuple[dict, int]:
         elif sub[:1] == ["meta"]:
             kind = "meta"
         elif sub[:1] == ["run"]:
-            kind = "data"
-            try:
-                lock = lockstate.read_lock(ctx.wd) or {}
-                aliases = set(lock.get("aliases") or [])
-            except DdaError:
-                pass
+            # D1a: only a real `--variant <id>` run is a data read. A bare
+            # `dda run` is refused by argparse before it can open anything,
+            # and `--help` reads no data, so neither may log kind=data (an
+            # orphan with an empty variant then poisons G6).
+            if variant and not any(f in ("-h", "--help") for f in sub[1:]):
+                kind = "data"
+                try:
+                    lock = lockstate.read_lock(ctx.wd) or {}
+                    aliases = set(lock.get("aliases") or [])
+                except DdaError:
+                    pass
+            else:
+                kind, aliases = "other", set()
         elif sub:
             kind, aliases = "other", set()
         else:
