@@ -342,6 +342,11 @@ class TestParentRule(Fixture):
     def test_unknown_tool_still_counts(self):
         self.assertEqual(self.aliases("mcp__mystery__do", {"q": f"list {self.wd.root}"}), {"sales"})
 
+    def test_canon_accepts_a_path_object(self):
+        # The kernel bootstrap passes Path objects (`aliases_of`); `canon` is
+        # the one place path text is normalized, so it must take PathLike too.
+        self.assertEqual(matching.canon(self.data), matching.canon(str(self.data)))
+
 
 if __name__ == "__main__":
     unittest.main()

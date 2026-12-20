@@ -41,7 +41,11 @@ def norm_text(s: str) -> str:
 
 def canon(p: str, cwd: str | None = None) -> str | None:
     """Canonical absolute path text (lower, forward slashes) or None if `p` is not path-like."""
-    if not p or len(p) > 1024 or "\n" in p or "\x00" in p:
+    try:
+        p = os.fspath(p)  # Path objects reach here from the kernel bootstrap
+    except TypeError:
+        return None
+    if not isinstance(p, str) or not p or len(p) > 1024 or "\n" in p or "\x00" in p:
         return None
     p = norm_text(p.strip())
     m = _MSYS_RE.match(p)
