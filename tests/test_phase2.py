@@ -460,6 +460,33 @@ class TestUnbound(Base):
         self.hook("runlog", "read_file", {"path": rawf}, session="other-1")
         self.assertEqual(len(chain.read_records(ledger.unbound_log())), 1)
 
+    def test_unbound_dda_start_is_not_data_access(self):
+        # A root directly inside the workdir: `dda start <wd>` names the root's
+        # parent, which the unbound log counts as a read (§6.1). Binding is not a read.
+        (self.wd.root / "data").mkdir()
+        (self.wd.root / "data" / "x.csv").write_text("id\n1\n", encoding="utf-8")
+        self.wd.config_path.write_text(
+            'version: 1\ndefault_tier: DECIDE\ndata_roots:\n  sales:\n    paths: ["data"]\n',
+            encoding="utf-8", newline="\n")
+        self.bind()
+        self.lock()
+        start = {"command": f"dda start {self.wd.root.as_posix()}"}
+        for h in ("lockguard", "evidenceguard", "rawguard", "defguard", "footercheck", "runlog"):
+            self.assertEqual(self.hook(h, "terminal", start, session="w-1"), (0, {}))
+        self.bind("w-1")
+        self.hook("runlog", "terminal", start, session="w-1", event="post_tool_call")
+        self.assertEqual(chain.read_records(ledger.unbound_log()), [])
+        rc, out, _ = self.cli("gate", "G4", str(self.wd.root))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("pre-data", out)
+        self.assertNotIn("unbound sessions", out)
+        # Negative controls: only the single clean `dda start` call is exempt.
+        x = (self.wd.root / "data" / "x.csv").as_posix()
+        self.hook("runlog", "terminal", {"command": f"{start['command']} && type {x}"}, session="w-2")
+        self.assertEqual(len(chain.read_records(ledger.unbound_log())), 1)
+        self.hook("runlog", "read_file", {"path": x}, session="w-3")
+        self.assertEqual(len(chain.read_records(ledger.unbound_log())), 2)
+
     def test_g4_decide_needs_config_approval(self):
         self.tier = "DECIDE"
         self.write_spec()

@@ -104,9 +104,10 @@ def is_clean_dda(ctx: Ctx) -> bool:
     return is_clean_dda_invocation(ctx.tool, ctx.tool_input)
 
 
-def dda_subcommand(ctx: Ctx) -> list[str]:
+def _dda_words(tool_input: dict | None) -> list[str]:
+    """Tokens after `dda` in a terminal tool_input; [] when it is not a dda command."""
     import shlex
-    cmd = ctx.tool_input.get("command") or ""
+    cmd = (tool_input if isinstance(tool_input, dict) else {}).get("command") or ""
     try:
         toks = [t.strip("\"'") for t in shlex.split(cmd, posix=False)]
     except ValueError:
@@ -117,6 +118,10 @@ def dda_subcommand(ctx: Ctx) -> list[str]:
     if len(toks) > 1 and base(toks[1]) == "dda.py":
         return toks[2:]
     return []
+
+
+def dda_subcommand(ctx: Ctx) -> list[str]:
+    return _dda_words(ctx.tool_input)
 
 
 def protected_home_mentioned(view: ToolView) -> list[str]:
@@ -746,6 +751,9 @@ def unbound_runlog(payload: dict) -> None:
         return
     tool = payload.get("tool_name") or ""
     ti = payload.get("tool_input")
+    from .hookentry import is_clean_dda_invocation
+    if is_clean_dda_invocation(tool, ti) and _dda_words(ti)[:1] == ["start"]:
+        return  # `dda start` binds and never opens a data root
     view = ToolView(tool, ti if isinstance(ti, dict) else {"value": ti}, payload.get("cwd"))
     matches, writes = [], []
     intent, targets = write_targets(view)
