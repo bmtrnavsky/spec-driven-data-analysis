@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.9 - 2026-12-19
 
-The reviewer credential can only come from the one file `dda` owns.
+The guards stop counting the binding call as a data read, `dda status` says
+whether they are running, and the orchestrator skill ships.
 
 - **`api_key_file` is removed.** It let `~/.hermes/dda/goldfish.yaml` name any
   file on the machine as the reviewer credential, so an arbitrary user-owned
