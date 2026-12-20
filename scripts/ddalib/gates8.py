@@ -117,10 +117,37 @@ def tier_triggers(wd: Workdir, comp) -> tuple[str, list[str]]:
 def _tier_confirmation(wd: Workdir, tier: str, kinds: tuple[str, ...] | None = None):
     """Human tier confirmation via the one requirements table (M1)."""
     from . import requirements as _requirements
-    ok, notes, _info = _requirements.require(wd, "G2", kinds=kinds)
+    ok, notes, info = _requirements.require(wd, "G2", kinds=kinds)
     if ok:
-        return True, "; ".join(notes) if notes else "tier approval holds"
-    return False, "; ".join(notes)
+        return True, "; ".join(notes) if notes else "tier approval holds", info
+    return False, "; ".join(notes), info
+
+
+def tier_rules(wd: Workdir, comp) -> tuple[bool, str, dict]:
+    """The §2.2 tier rules that hold before any approval is recorded.
+
+    `dda plan`'s preflight and G2 both run these: tier and rung declared,
+    PUBLISH is never glance, PII or regulated data steps up a rung, and the
+    declared tier meets the triggered minimum.
+    """
+    tier, rung = comp.tier, comp.rung
+    if not tier or not rung:
+        return False, "rung and tier must both be declared in the spec (§2.1)", {}
+    if rung == "glance" and tier == "PUBLISH":
+        return False, "PUBLISH is never glance (§2.1)", {}
+    try:
+        locs = (load_config(wd).get("data_roots") or {})
+    except DdaError:
+        locs = {}
+    pii = any((locs.get(a) or {}).get("pii") or (locs.get(a) or {}).get("pii_columns")
+              for a in comp.aliases)
+    if pii and rung == "glance":
+        return False, "PII or regulated data steps up one rung: glance is not allowed (§2.1)", {}
+    min_tier, reasons = tier_triggers(wd, comp)
+    if TIER_RANK[tier] < TIER_RANK[min_tier]:
+        return False, (f"declared tier {tier} is below the triggered minimum {min_tier}: "
+                       + "; ".join(reasons)), {"triggers": reasons}
+    return True, "", {"tier": tier, "rung": rung, "min_tier": min_tier, "triggers": reasons}
 
 
 def gate_g2(wd: Workdir) -> tuple[bool, str, dict]:
@@ -129,40 +156,28 @@ def gate_g2(wd: Workdir) -> tuple[bool, str, dict]:
         return False, str(err), {}
     lock, comp = pre
     tier, rung = comp.tier, comp.rung
-    if not tier or not rung:
-        msg = "rung and tier must both be declared in the spec (§2.1)"
-        return False, msg, {}
-    if rung == "glance" and tier == "PUBLISH":
-        msg = "PUBLISH is never glance (§2.1)"
-        return False, msg, {}
-    try:
-        locs = (load_config(wd).get("data_roots") or {})
-    except DdaError:
-        locs = {}
-    pii = any((locs.get(a) or {}).get("pii") or (locs.get(a) or {}).get("pii_columns")
-              for a in comp.aliases)
-    if pii and rung == "glance":
-        msg = "PII or regulated data steps up one rung: glance is not allowed (§2.1)"
-        return False, msg, {}
-    min_tier, reasons = tier_triggers(wd, comp)
-    if TIER_RANK[tier] < TIER_RANK[min_tier]:
-        msg = (f"declared tier {tier} is below the triggered minimum {min_tier}: "
-               + "; ".join(reasons))
-        return False, msg, {"triggers": reasons}
+    ok, why, rules_info = tier_rules(wd, comp)
+    if not ok:
+        return False, why, rules_info
+    min_tier, reasons = rules_info["min_tier"], rules_info["triggers"]
     notes = []
     if tier != "EXPLORE" or reasons:
-        ok, why = _tier_confirmation(wd, tier)
+        ok, why, conf_info = _tier_confirmation(wd, tier)
         if not ok:
-            return False, why, {"min_tier": min_tier, "triggers": reasons}
+            return False, why, {"min_tier": min_tier, "triggers": reasons,
+                                "major": conf_info.get("major")
+                                or f"no approval covers tier {tier}"}
         notes.append(why)
     else:
         from . import requirements as _rq2
         if _rq2.lowered(wd):
             # Tier lowered mid-run with no triggers: the amendment approval
             # is still required (§2.2).
-            ok, why = _tier_confirmation(wd, tier, kinds=("amendment",))
+            ok, why, conf_info = _tier_confirmation(wd, tier, kinds=("amendment",))
             if not ok:
-                return False, why, {"min_tier": min_tier, "tier_lowered": True}
+                return False, why, {"min_tier": min_tier, "tier_lowered": True,
+                                    "major": conf_info.get("major")
+                                    or "the tier was lowered below a previously locked tier"}
             notes.append(why)
         else:
             notes.append("EXPLORE with no triggers: tier agent-confirmed (§2.2)")

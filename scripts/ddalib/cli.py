@@ -24,6 +24,9 @@ from . import __version__, approvals, binding, chain, doctor, footer, kernel, le
 from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, dda_home, read_text_lf
 
 EXIT_NOT_IMPLEMENTED = 3
+# A gate failure that is MAJOR (§7.2): stop and ask the user. 3 and 4 are taken
+# (not implemented, broken chain), so 5 marks a break the plan yes cannot heal.
+EXIT_MAJOR = 5
 
 # Spec commands not yet built, with the build phase that delivers them (§14).
 PENDING = {
@@ -214,12 +217,43 @@ def cmd_gate(args) -> int:
             ledger.write_wayfinder(wd, gate, passed, reason)
         passed, reason, _info = res["verdicts"][g]
         print(f"{g}: {'pass' if passed else 'fail'} — {reason}")
-        return 0 if passed else 1
+        if passed:
+            return 0
+        # §7.2: dda names the breakage so the agent (and the user) know whether
+        # this is "fix it, log it" or "stop and ask".
+        major = str((_info or {}).get("major") or "").strip()
+        if major:
+            print(f"breakage: MAJOR — stop and ask: {major}")
+            return EXIT_MAJOR
+        print('breakage: simple — fix it, log it with `dda deviation fix "<what>" --why "<why>"`, '
+              "re-run the gate")
+        return 1
     if g in GATE_PHASE:
         print(f"dda gate {g}: not implemented in this build (arrives in build phase {GATE_PHASE[g]}, SPEC §14). "
               "Failing closed.", file=sys.stderr)
         return EXIT_NOT_IMPLEMENTED
     raise DdaError(f"unknown gate {args.gate!r} (G0-G9)")
+
+
+def cmd_plan(args) -> int:
+    """`dda plan`: the packet, its digest, the preflight, and the one screen (§3.2)."""
+    from . import plan as _plan
+    wd = _wd(args)
+    rc, text = _plan.check(wd)
+    print(text)
+    if rc == 0:
+        ledger.write_wayfinder(wd, "plan", True,
+                               f"plan {_plan.digest(wd)} ready — the one stop: dda approve plan")
+    return rc
+
+
+def cmd_deviation(args) -> int:
+    from . import deviations as _deviations
+    wd = _wd(args)
+    rec = _deviations.append(wd, args.dev_cmd, args.what, args.why, args.step)
+    step = f" [{rec['step']}]" if rec.get("step") else ""
+    print(f"deviation: recorded {rec['type']}{step} — {rec['what']}")
+    return 0
 
 
 def cmd_footer(args) -> int:
@@ -307,9 +341,25 @@ def cmd_report(args) -> int:
             if not footer.check(wd, candidate, short=True):
                 body.write_text(candidate, encoding="utf-8")
     out = repdir / (slug + ".md")
+    text = _with_deviations(wd, text)
     out.write_text(text, encoding="utf-8")
     print(f"report: wrote {out}")
     return 0
+
+
+def _with_deviations(wd, text: str) -> str:
+    """Insert the honest record before the Provenance footer (§7.3)."""
+    from . import deviations as _deviations
+    entries = _deviations.lines(wd)
+    body = "\n".join(entries) if entries else "None."
+    section = "## What the run did on its own\n\n" + body + "\n"
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if re.match(r"^#{2,3}\s+.*provenance", line, re.IGNORECASE):
+            head = "\n".join(lines[:i]).rstrip()
+            tail = "\n".join(lines[i:])
+            return (head + "\n\n" if head else "") + section + "\n" + tail
+    return text.rstrip() + "\n\n" + section
 
 
 def cmd_gitcheck(args) -> int:
@@ -670,6 +720,23 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--milestone")
     s.add_argument("--report", default=None, help="G8 only: check just this report file")
     s.set_defaults(func=cmd_gate)
+
+    s = sub.add_parser("plan", help="build the plan packet, its digest, and the one-stop summary")
+    s.add_argument("workdir", nargs="?")
+    s.add_argument("--milestone")
+    s.set_defaults(func=cmd_plan)
+
+    s = sub.add_parser("deviation", help="record what the run did on its own after the plan yes")
+    ds = s.add_subparsers(dest="dev_cmd", required=True)
+    for _name, _help in (("fix", "a repair the run made without asking"),
+                         ("call", "a judgment call the run made without asking")):
+        d = ds.add_parser(_name, help=_help)
+        d.add_argument("what", help="one line: what was done")
+        d.add_argument("--why", required=True, help="one line: why it was the smallest correct act")
+        d.add_argument("--step", default=None, metavar="G6", help="the gate or step it happened at")
+        d.add_argument("workdir", nargs="?")
+        d.add_argument("--milestone")
+        d.set_defaults(func=cmd_deviation)
 
     s = sub.add_parser("profile", help="snapshot/fingerprint every locked source (SPEC §10.3)")
     s.add_argument("workdir", nargs="?")

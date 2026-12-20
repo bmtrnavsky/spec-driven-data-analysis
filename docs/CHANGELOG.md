@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.10 - 2026-12-20
+
+A run now stops once. `dda plan` puts the spec, the metric definitions, the
+config, and the tier in one packet with one digest; `dda approve plan <digest>
+--yes "<words>"` covers all of it, merges the pinned proposals, and the run
+then goes to completion. Every fix or judgment call made on the run's own
+authority goes in `dda deviation`, and the report prints it.
+
+- **One plan approval.** New kind `plan`. The digest binds every spec section
+  except the preamble, Known risks, and Assumptions, plus the config and every
+  pinned definition. A plan yes satisfies G2, G3, and G4 at every tier; it
+  never satisfies G8.
+- **`dda approve plan` merges the proposals it pinned**, in its own commit, so
+  `defguard` still keeps the agent out of `definitions/`.
+- **`dda plan` preflights the run**: G0, G1, the §2.2 tier rules, the kernel
+  baseline, the hooks, the evidence chains, git, and the PUBLISH reviewer key
+  — before the stop, while the user is already being asked.
+- **Breakage is labelled.** A gate failure is `simple` (fix it, log it, re-run)
+  or `MAJOR` (stop and ask). `dda gate` exits 5 for major and says why.
+- **`dda deviation fix|call`** records what the run did on its own; `dda
+  report` prints the entries before the footer and the footer counts them.
+- Trial defects fixed, each keeping its guard: `dda run --help` no longer logs
+  a data read (D1a); G6 skips its own in-flight hook call and the footer
+  reports the real fault count from one shared check (D1b, D4); tolerance
+  prose after the grammar token is ignored (D2); no footer placeholder passes
+  `--check` (D3); the G9 credential regex no longer matches its own templates
+  (D5); the missing-heads-mirror message names the current DDA_HOME (D6); the
+  parent-directory rule ignores a path used only to set the working directory
+  and never applies to tools that cannot read files (G-a, G-b).
+
+
 ## 0.9.9 - 2026-12-19
 
 The guards stop counting the binding call as a data read, `dda status` says

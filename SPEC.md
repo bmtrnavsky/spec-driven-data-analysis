@@ -195,7 +195,27 @@ editing the spec is not.
   forking cannot move from the variants ledger into spec versions.
 - Tier and rung changes are amendments (§2).
 
-### 3.2 Stop-and-ask cases (complete list)
+### 3.2 One planned stop, then the run goes to completion
+
+Since 0.9.10 a run stops **once**, at the plan. After Teardown the agent runs
+`dda plan`: it puts the spec, the metric definitions, the config, and the tier
+in one packet, gives it one digest, and checks what could stop the run later
+(G0, G1, the §2.2 tier rules, the kernel baseline, the hooks, the evidence
+chains, git, and the PUBLISH reviewer key). The user approves that packet with
+`dda approve plan <digest16> --yes "<words>"`. One yes covers the tier, the
+spec, the config, and the definitions, and the command merges the pinned
+proposals itself. The spec then locks and the run proceeds without asking
+again, except for a **major** break (§7.2) and the G8 sign-off at PUBLISH,
+which a plan yes never covers.
+
+What the yes binds: every spec section except the preamble, Known risks, and
+Assumptions. Those three may be added to after the yes — the amendment is
+logged as a deviation and names the changed sections. Any other section, the
+config, or a definition changes the digest, so the yes no longer covers the
+plan. Old workdirs keep working: `tier`, `spec`, `config`, `amendment`, and
+`definition` approvals are still accepted wherever they were.
+
+The cases below still stop the run, and each is major.
 
 1. A metric has no registry definition (§7) at DECIDE+.
 2. A human tier confirmation or spec approval is required (G2, G3, or a
@@ -902,7 +922,7 @@ An empty or wrong field fails G8 and is blocked by `footercheck`.
 | Question and tier/rung; tier confirmed by (agent / your recorded yes) | spec, approvals |
 | Spec version, lock hash (short), lock timestamp, lock label (pre-data / pre-data prior exposure / post-data) | `spec.lock`, ledger |
 | Amendments: count, post-data count | ledger |
-| Variants: N tried (incl. spec versions), K reported, locked variant id; labels present | specs-tried, report text |
+| Variants: N tried (incl. spec versions), locked variant (the marked one, or `none marked`); no `<placeholder>` and no `K reported` anywhere in the footer | specs-tried, report text |
 | Definitions: pins `name@version#hash`, provisional flagged | registry |
 | Data: source alias, as-of, row count, snapshot hash or fingerprint per source; drift since snapshot | profile, verify |
 | Kernel: environment lock hash, seed, network policy (enforced or detect-only, per library), audit-hook and wrapper status | kernel record |
@@ -910,7 +930,8 @@ An empty or wrong field fails G8 and is blocked by `footercheck`.
 | Review: rounds run, by whom (self / every goldfish round's request id and model / human), config approval status | reviews/, approvals.index.jsonl |
 | Approvals: kinds present, each with who said yes, when, and the exact digest | approvals/ |
 | Correction evals: matched, run, passed | verify.md |
-| Hook faults and chain status | heartbeat, verify-chain |
+| Hook faults: the real count from the shared check (a field that says "none" while a fault is recorded fails) and chain status | heartbeat, runs.log, verify-chain |
+| Deviations: `N logged`, required once a plan yes exists, equal to the deviation log's length | .analysis/deviations.jsonl |
 | Caveats: known limits in one or two lines | not checked (human-readable) |
 | Generated date | not checked |
 

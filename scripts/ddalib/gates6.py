@@ -79,12 +79,6 @@ def gate_g1(wd: Workdir) -> tuple[bool, str, dict]:
     """Define gate: metrics resolve to recomputing pins, sources to aliases,
     the define-time declarations are stated, and no inline formulas appear."""
     wd.require_initialized()
-    try:
-        lockhash.compute(wd)
-    except DdaError as exc:
-        # Unknown config alias (or any other lock-computation failure) fails
-        # G1: sources must name config aliases and the spec must lock cleanly.
-        return False, f"G1 fail: {exc}", {}
     text = read_text_lf(wd.spec_path)
     sections = lockhash.parse_sections(text)
     problems: list[str] = []
@@ -95,11 +89,27 @@ def gate_g1(wd: Workdir) -> tuple[bool, str, dict]:
     pins = sorted({m.group(0) for m in lockhash.PIN_RE.finditer(metrics)})
     if not pins:
         problems.append("G1 fail: Metrics names no registry pin (name@version#hash)")
+    # A pin may resolve to a proposal before the plan yes; every other lock
+    # failure (an unknown config alias above all) still fails G1 here.
+    proposed: list[str] = []
+    pin_problems = 0
     for pin in pins:
         try:
-            lockhash.resolve_pin(wd, pin)
+            _d, _text, is_proposed = lockhash.resolve_pin_any(wd, pin)
         except DdaError as exc:
             problems.append(f"G1 fail: {exc}")
+            pin_problems += 1
+            continue
+        if is_proposed:
+            proposed.append(pin)
+    # lockhash.compute() resolves pins from the registry only; with
+    # allow_proposals it also accepts a proposal pin, so the alias/format
+    # checks still run before the plan yes. `dda lock` itself never does.
+    if pins and not pin_problems:
+        try:
+            lockhash.compute(wd, allow_proposals=True)
+        except DdaError as exc:
+            return False, f"G1 fail: {exc}", {}
     for line in metrics.split("\n"):
         stripped = line.strip()
         if not stripped:
@@ -138,6 +148,9 @@ def gate_g1(wd: Workdir) -> tuple[bool, str, dict]:
     if problems:
         return False, "; ".join(problems[:6]), {}
     msg = f"G1 pass: {len(pins)} pin(s) resolve, aliases known, define-time declarations stated"
+    if proposed:
+        msg += (f"; proposed — merged by `dda approve plan`: {', '.join(proposed)} "
+                "(the lock still requires the registry copy)")
     if warnings:
         msg += f" (warnings: {'; '.join(warnings[:6])})"
     return True, msg, {

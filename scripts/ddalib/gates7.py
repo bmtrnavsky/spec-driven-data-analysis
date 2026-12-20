@@ -167,6 +167,20 @@ def goldfish_calls_gate(wd: Workdir, stage: str,
     return problems, notes
 
 
+def _note_self_read_fallback(wd: Workdir) -> None:
+    """Record the teardown fallback once (§7.3): the report and footer say so."""
+    from . import deviations as _deviations
+    try:
+        for r in _deviations.read(wd):
+            if r.get("type") == "call" and "self re-read" in str(r.get("what") or ""):
+                return
+        _deviations.append(wd, "call", "teardown fell back to self re-reads",
+                           "no reviewer key was reachable, so the review is a cold self "
+                           "re-read (§5.0 Fallback)")
+    except (DdaError, OSError):
+        pass
+
+
 def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
     """Teardown gate: required rounds recorded, objections answered, and the
     human spec approval present at DECIDE+ (verified only at PUBLISH)."""
@@ -184,6 +198,7 @@ def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
         return False, f"G3 fail: {exc}", {}
     problems: list[str] = []
     notes: list[str] = [f"tier {comp.tier}, rung {comp.rung}, rounds {','.join(rounds)}"]
+    major = ""
     # Lineage-wide (M2): every epoch counts toward the cap and the pass.
     calls = existing_calls(wd, STAGE)
     has_history = bool(calls)
@@ -204,6 +219,7 @@ def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
         if comp.tier == "PUBLISH":
             problems.append("no provider key reachable and PUBLISH cannot degrade to self "
                             "re-reads: the analysis parks (§5.0 Fallback)")
+            major = "PUBLISH needs a reachable reviewer key; the analysis parks at G3 (§5.0)"
         else:
             missing = [r for r in rounds if r not in _self_rounds(wd, STAGE)]
             if missing:
@@ -211,6 +227,7 @@ def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
                                 f"round(s) {', '.join(missing)} (footer must carry the caveat, §5.0)")
             else:
                 notes.append("no provider key: degraded to self re-reads with footer caveat (§5.0)")
+                _note_self_read_fallback(wd)
     else:
         probs, nts = goldfish_calls_gate(wd, STAGE, calls, rounds)
         problems.extend(probs)
@@ -233,13 +250,17 @@ def gate_g3(wd: Workdir) -> tuple[bool, str, dict]:
     # every tier, PUBLISH included; anything else fails everywhere.
     if comp.tier in ("DECIDE", "PUBLISH"):
         from . import requirements as _requirements
-        ok, req_notes, _info = _requirements.require(wd, "G3")
+        ok, req_notes, req_info = _requirements.require(wd, "G3")
         if ok:
             notes.append(f"human approval holds ({'; '.join(req_notes)})")
         else:
             problems.append("; ".join(req_notes) + " (§3.2 case 2/9: parks at PUBLISH)")
+            major = str((req_info or {}).get("major") or "") or major
     if problems:
-        return False, "G3 fail: " + "; ".join(problems[:6]), {"rounds": rounds}
+        info = {"rounds": rounds}
+        if major:
+            info["major"] = major
+        return False, "G3 fail: " + "; ".join(problems[:6]), info
     return True, "G3 pass: " + "; ".join(notes), {"rounds": rounds}
 
 

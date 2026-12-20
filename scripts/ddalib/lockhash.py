@@ -149,6 +149,20 @@ def load_definition(wd: Workdir, name: str) -> Definition:
     path = wd.definitions / f"{name}.md"
     if not path.is_file():
         raise DdaError(f"definition {name!r} not found at {path} (definitions are human-owned; propose in definitions/proposals/)")
+    return _load_at(path, name)[0]
+
+
+def load_proposal(wd: Workdir, name: str) -> tuple[Definition, str]:
+    """(definition, normalized text) of a proposal in definitions/proposals/ (§7)."""
+    if not ALIAS_RE.match(name):
+        raise DdaError(f"invalid definition name {name!r}")
+    path = wd.definitions / "proposals" / f"{name}.md"
+    if not path.is_file():
+        raise DdaError(f"no proposal {name!r} at {path}")
+    return _load_at(path, name)
+
+
+def _load_at(path: Path, name: str) -> tuple[Definition, str]:
     text = read_text_lf(path)
     fm = _front_matter(text, path)
     if fm.get("name") != name:
@@ -156,8 +170,37 @@ def load_definition(wd: Workdir, name: str) -> Definition:
     version = fm.get("version", "")
     if not re.match(r"^[0-9][0-9A-Za-z.\-]*$", version):
         raise DdaError(f"{path}: missing or invalid 'version' in front matter")
-    content_hash = sha256_hex(normalize_ws(text))[:PIN_HASH_LEN]
-    return Definition(name, version, content_hash)
+    normalized = normalize_ws(text)
+    content_hash = sha256_hex(normalized)[:PIN_HASH_LEN]
+    return Definition(name, version, content_hash), normalized
+
+
+def resolve_pin_any(wd: Workdir, pin_text: str) -> tuple[Definition, str, bool]:
+    """(definition, normalized text, proposed) for a pin.
+
+    The registry copy wins; otherwise a proposal may satisfy the pin before
+    the plan yes (`dda approve plan` merges it). A pin that matches neither
+    copy fails, exactly as `resolve_pin` does.
+    """
+    try:
+        d = resolve_pin(wd, pin_text)
+        return d, normalize_ws(read_text_lf(wd.definitions / f"{d.name}.md")), False
+    except DdaError as registry_error:
+        m = PIN_RE.fullmatch(pin_text)
+        if not m:
+            raise
+        name, version, h = m.groups()
+        try:
+            d, text = load_proposal(wd, name)
+        except DdaError:
+            raise registry_error from None
+        if d.version != version:
+            raise DdaError(f"pin {pin_text}: the proposal has version {d.version} (re-pin as {d.pin})")
+        if d.content_hash != h:
+            raise DdaError(f"pin {pin_text}: the proposal's content hash recomputes to "
+                           f"{d.content_hash} — the proposal changed without a version bump, "
+                           f"or the pin is stale")
+        return d, text, True
 
 
 def resolve_pin(wd: Workdir, pin_text: str) -> Definition:
@@ -372,8 +415,15 @@ def config_hash(wd: Workdir) -> str:
     return sha256_hex(read_text_lf(wd.config_path))
 
 
-def compute(wd: Workdir, spec_text: str | None = None) -> LockComponents:
-    """Compute the lock hash for `spec_text` (default: current spec.md) in workdir `wd`."""
+def compute(wd: Workdir, spec_text: str | None = None, allow_proposals: bool = False) -> LockComponents:
+    """Compute the lock hash for `spec_text` (default: current spec.md) in workdir `wd`.
+
+    `allow_proposals` resolves a pin from definitions/proposals/ as well as the
+    registry. The pin text carries the hash, so the components (and the lock
+    hash) are identical either way — this only lets `dda plan`'s preflight
+    read the tier and aliases before the merge. `dda lock` never sets it, so
+    nothing can be locked on a proposal.
+    """
     wd.require_initialized()
     cfg = load_config(wd)
     if spec_text is None:
@@ -384,7 +434,10 @@ def compute(wd: Workdir, spec_text: str | None = None) -> LockComponents:
     norm = normalized_spec(spec_text)
 
     pin_texts = sorted({m.group(0) for m in PIN_RE.finditer(sections.get("Metrics", ""))})
-    pins = sorted(resolve_pin(wd, p).pin for p in pin_texts)
+    if allow_proposals:
+        pins = sorted(resolve_pin_any(wd, p)[0].pin for p in pin_texts)
+    else:
+        pins = sorted(resolve_pin(wd, p).pin for p in pin_texts)
 
     aliases = sorted(set(extract_aliases(sections)))
     unknown = [a for a in aliases if a not in cfg["data_roots"]]

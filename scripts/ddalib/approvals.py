@@ -46,7 +46,12 @@ from pathlib import Path
 from . import chain, lockhash
 from .layout import DdaError, Workdir, load_config, read_text_lf
 
-KINDS = ("tier", "spec", "amendment", "signoff", "definition", "correction", "config")
+KINDS = ("plan", "tier", "spec", "amendment", "signoff", "definition", "correction", "config")
+
+# Spec sections a plan yes does NOT bind (F1(a), plan §5): the preamble, Known
+# risks, and Assumptions may be added to after the yes, because they do not
+# change what the plan says the answer is. Every other section is bound.
+FREE_SECTIONS = ("Known risks", "Assumptions")
 FORMAT = "dda-approval-v3"
 FORMAT_V2 = "dda-approval-v2"
 FORMAT_V1 = "dda-approval-v1"
@@ -351,6 +356,79 @@ def _signoff_payload(wd: Workdir) -> tuple[str, str]:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
 
 
+def _plan_payload(wd: Workdir) -> tuple[str, str]:
+    """The plan packet's digest: bound spec sections + config + definitions.
+
+    One yes covers the tier, the spec, the config, and the metric
+    definitions, because all of them are inside this payload (plan §5). An
+    edit to any bound section or to config.yaml changes the digest, so the
+    old yes no longer covers it; an edit to a free section does not.
+    """
+    if not wd.spec_path.is_file():
+        raise DdaError("no spec.md; `dda plan` needs the spec first")
+    sections = lockhash.parse_sections(read_text_lf(wd.spec_path))
+    bound = {name: lockhash.normalize_ws(body) for name, body in sections.items()
+             if name != lockhash.PREAMBLE and name not in FREE_SECTIONS}
+    definitions: dict[str, str] = {}
+    for pin in sorted({m.group(0) for m in lockhash.PIN_RE.finditer(sections.get("Metrics", ""))}):
+        _d, text, _proposed = lockhash.resolve_pin_any(wd, pin)
+        definitions[pin] = text
+    payload = json.dumps({"format": "dda-plan-v1",
+                          "spec_bound": json.dumps(bound, sort_keys=True),
+                          "config": read_text_lf(wd.config_path),
+                          "definitions": definitions}, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
+
+
+def _merge_proposals(wd: Workdir, short: str) -> list[str]:
+    """Copy every pinned proposal into the registry, committed on its own.
+
+    Runs inside the human's `dda approve plan` (F3(a)), so defguard still
+    stops the agent from writing definitions/. The content is copied
+    verbatim, so the pins resolve identically afterwards and the plan digest
+    does not move.
+    """
+    sections = lockhash.parse_sections(read_text_lf(wd.spec_path))
+    merged: list[str] = []
+    for pin in sorted({m.group(0) for m in lockhash.PIN_RE.finditer(sections.get("Metrics", ""))}):
+        _d, _text, proposed = lockhash.resolve_pin_any(wd, pin)
+        if not proposed:
+            continue
+        name = lockhash.PIN_RE.fullmatch(pin).group(1)
+        src = wd.definitions / "proposals" / f"{name}.md"
+        dst = wd.definitions / f"{name}.md"
+        if not src.is_file():
+            raise DdaError(f"pin {pin} resolved to a proposal that has since disappeared "
+                           f"({src}); re-run `dda plan`")
+        dst.write_bytes(src.read_bytes())
+        merged.append(dst.relative_to(wd.root).as_posix())
+    if not merged:
+        return []
+    from . import deviations as _deviations
+    from . import ledger as _ledger
+    try:
+        rec = _deviations.append(wd, "call",
+                                 f"merged {len(merged)} proposed definition(s) into the registry",
+                                 f"`dda approve plan {short}` merges the pins the plan resolved",
+                                 commit=False)
+        if rec:
+            merged = merged + [_deviations.log_path(wd).relative_to(wd.root).as_posix()]
+    except (DdaError, OSError):
+        pass  # the merge is the promise; the deviation is best effort
+    r = _git(wd, "add", "--", *merged)
+    if r.returncode != 0:
+        raise DdaError(f"staging the merged definitions failed ({(r.stderr or r.stdout).strip()[:200]})")
+    trailers = _ledger.chain_head_trailers(wd)
+    msg = f"dda merge definitions for plan {short}"
+    if trailers:
+        msg += "\n\n" + "\n".join(trailers)
+    c = _git(wd, *_commit_user(wd), "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
+             "commit", "--no-verify", "-q", "-m", msg, "--", *merged)
+    if c.returncode != 0:
+        raise DdaError(f"committing the merged definitions failed ({(c.stderr or c.stdout).strip()[-300:]})")
+    return merged
+
+
 def canonical_payload(wd: Workdir, kind: str, selector: str | None = None) -> tuple[str, str]:
     """The (digest, canonical payload) the current workdir state requires.
 
@@ -377,6 +455,8 @@ def canonical_payload(wd: Workdir, kind: str, selector: str | None = None) -> tu
         return _definition_payload(wd, selector)
     if kind == "signoff":
         return _signoff_payload(wd)
+    if kind == "plan":
+        return _plan_payload(wd)
     raise DdaError(f"unknown approval kind {kind!r}")
 
 
@@ -596,6 +676,10 @@ def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
     path = approval_path(wd, kind, short)
     if _git(wd, "rev-parse", "--show-toplevel").returncode != 0:
         raise DdaError(f"{wd.root} is not a git repo; approvals must be committable")
+    # F3(a): the plan yes also merges the definitions it pinned, in a commit
+    # of its own, so the approval commit below still adds exactly one file.
+    if kind == "plan":
+        _merge_proposals(wd, short)
     # A record for this exact digest already committed: a v3 record with the
     # words is final (refuse a silent second yes); anything older (v1/v2,
     # signed/unsigned/channel) is retired in its own commit and replaced, so

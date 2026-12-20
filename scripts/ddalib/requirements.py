@@ -56,15 +56,15 @@ def _always(wd: Workdir) -> bool:
     return True
 
 
-_TABLE[("G2", "EXPLORE")] = [(("tier", "spec"), _always), (("amendment",), lowered)]
-_TABLE[("G2", "DECIDE")] = [(("tier", "spec"), _always), (("amendment",), lowered)]
-_TABLE[("G2", "PUBLISH")] = [(("tier", "spec"), _always), (("amendment",), lowered)]
-_TABLE[("G3", "DECIDE")] = [(("spec", "amendment"), _always)]
-_TABLE[("G3", "PUBLISH")] = [(("spec", "amendment"), _always)]
-_TABLE[("G4", "EXPLORE")] = [(("config",), _always)]
-_TABLE[("G4", "DECIDE")] = [(("config",), _always)]
-_TABLE[("G4", "PUBLISH")] = [(("config",), _always)]
-_TABLE[("G8", "PUBLISH")] = [(("signoff",), _always)]
+_TABLE[("G2", "EXPLORE")] = [(("plan", "tier", "spec"), _always), (("plan", "amendment"), lowered)]
+_TABLE[("G2", "DECIDE")] = [(("plan", "tier", "spec"), _always), (("plan", "amendment"), lowered)]
+_TABLE[("G2", "PUBLISH")] = [(("plan", "tier", "spec"), _always), (("plan", "amendment"), lowered)]
+_TABLE[("G3", "DECIDE")] = [(("plan", "spec", "amendment"), _always)]
+_TABLE[("G3", "PUBLISH")] = [(("plan", "spec", "amendment"), _always)]
+_TABLE[("G4", "EXPLORE")] = [(("plan", "config"), _always)]
+_TABLE[("G4", "DECIDE")] = [(("plan", "config"), _always)]
+_TABLE[("G4", "PUBLISH")] = [(("plan", "config"), _always)]
+_TABLE[("G8", "PUBLISH")] = [(("signoff"), _always)]
 
 
 # ---------- gate applicability (M3) ----------
@@ -165,12 +165,18 @@ def require(wd: Workdir, gate: str, kinds: tuple[str, ...] | None = None) -> tup
         else:
             failed.append(f"{rep['kind']}: {rep['reason']}")
     # EXPLORE G4 discloses a missing config instead of failing (legacy
-    # behavior: unapproved configs are usable at EXPLORE, §4.5).
+    # behavior: unapproved configs are usable at EXPLORE, §4.5). Since 0.9.10
+    # a plan yes also satisfies G4, so a missing plan is disclosed the same way.
     if failed and gate.upper() == "G4" and tier == "EXPLORE":
-        if all("no committed config approval" in f or "not computable" in f for f in failed):
+        if all(any(k in f for k in ("no committed config approval", "no committed plan approval",
+                                    "not computable")) for f in failed):
             notes.append("unapproved config disclosed at EXPLORE")
             return True, notes, info
     if failed:
+        # §7.2: no approval covers the current state — a bound-section edit, a
+        # config change, or a lowered tier changed what the user approved.
+        info["major"] = (f"no approval covers the current {gate.upper()} state: "
+                         + "; ".join(failed)[:240])
         return False, failed, info
     return True, notes, info
 

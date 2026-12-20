@@ -177,7 +177,9 @@ def gate_g8(wd: Workdir, report: str | None = None) -> tuple[bool, str, dict]:
         ok, req_notes, _info = _requirements.require(wd, "G8")
         if not ok:
             return False, "G8 fail: PUBLISH needs a verified human sign-off for this report: " + \
-                "; ".join(req_notes), {}
+                "; ".join(req_notes), {
+                    "major": "PUBLISH needs the user's own sign-off (`dda approve signoff`); "
+                             "a plan yes never covers publishing (§7.1)"}
     names = ", ".join(t.name for t in targets)
     return True, "G8 pass: report(s) %s footer verifies%s" % (names, scope_note), {}
 

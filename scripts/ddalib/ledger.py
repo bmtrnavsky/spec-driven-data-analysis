@@ -59,7 +59,7 @@ def heartbeat_log(session_id: str) -> Path:
 def workdir_chains(wd: Workdir) -> list[Path]:
     from .lineage import lineage_log
     out = [runs_log(wd), audit_log(wd), wd.analysis / "ledger.md", specs_tried(wd), approvals_index(wd),
-           lineage_log(wd)]
+           lineage_log(wd), wd.analysis / "deviations.jsonl"]
     ms = wd.analysis / "milestones"
     if ms.is_dir():
         out += sorted(p / "ledger.md" for p in ms.iterdir() if p.is_dir())
@@ -619,8 +619,14 @@ _GIT_SAFETY_SECRET_RES = (
     (_re.compile(r"(?<![A-Za-z0-9])xox[bap]-[A-Za-z0-9-]{10,}(?![A-Za-z0-9])"), "possible Slack token"),
     (_re.compile(r"(?<![A-Za-z0-9])bearer\s+[A-Za-z0-9\-._~+/=]{20,}(?![A-Za-z0-9])", _re.IGNORECASE),
      "possible bearer token"),
+    # Space-separated value (`secret <value>`, `credential at ...`): the value
+    # must LOOK like a secret — 8+ characters from the secret alphabet with a
+    # digit or symbol — or the comment in templates/config.yaml ("point the
+    # reviewer credential at a file") and lineage text ("API_KEY unset") match
+    # themselves and G9 poisons the workdir it just flagged (D5).
     (_re.compile(r"(?<![A-Za-z0-9])(?:api[ _-]?key|client[ _-]?secret|secret|passwd|password|token|auth|credential)(?![A-Za-z0-9])"
-                 r"(?:[\"']?\s*[:=]\s*[\"']?\S+|[\"']?\s+\bis\b\s+[\"']?\S+|[\"']?\s+[\"']?\S+)",
+                 r"(?:[\"']?\s*[:=]\s*[\"']?\S+|[\"']?\s+\bis\b\s+[\"']?\S+"
+                 r"|[\"']?\s+[\"']?(?=[A-Za-z0-9\-_+/=]*[0-9\-_+/=])[A-Za-z0-9\-_+/=]{8,})",
                  _re.IGNORECASE),
      "possible embedded credential"),
     # Keyword glued to word chars (camelCase/shorthand: secretKey, password2,
@@ -987,6 +993,35 @@ def git_safety_scan(wd: Workdir) -> list[str]:
 
 # ---------- dda lock ----------
 
+def _note_amendment_deviation(wd: Workdir, reason: str | None, sections: dict, version: int) -> None:
+    """Log an amendment after a plan yes as a deviation, naming the changed sections (§5).
+
+    Only when a plan approval exists: an old workdir with no plan yes has
+    nothing to deviate from, and its footer does not carry the field.
+    """
+    from . import approvals as _approvals, deviations as _deviations
+    try:
+        if not _approvals.list_approvals(wd, "plan"):
+            return
+    except (DdaError, OSError):
+        return
+    prev: dict = {}
+    try:
+        prev = lockhash.parse_sections(read_text_lf(wd.specs_dir / f"v{version - 1}.md"))
+    except (DdaError, OSError):
+        pass
+    changed = sorted(name for name in set(prev) | set(sections)
+                     if name != lockhash.PREAMBLE
+                     and lockhash.normalize_ws(prev.get(name, "")) != lockhash.normalize_ws(sections.get(name, "")))
+    bound = [c for c in changed if c not in _approvals.FREE_SECTIONS]
+    what = ("amended the spec after the plan yes: changed " + (", ".join(changed) or "no section text")
+            + (f" (bound sections moved: {', '.join(bound)} — the plan digest changed)" if bound else ""))
+    try:
+        _deviations.append(wd, "call", what, reason or "no reason given for the amendment")
+    except (DdaError, OSError):
+        pass
+
+
 def do_lock(wd: Workdir, amend: str | None = None) -> dict:
     wd.require_initialized()
     problems, merged = verify_all(wd)
@@ -1059,6 +1094,8 @@ def do_lock(wd: Workdir, amend: str | None = None) -> dict:
     _lineage.stage_event(wd, "amendment" if existing else "lock",
                          lock_hash=comp.lock_hash, version=version, label=label,
                          reason=amend, tier=comp.tier, rung=comp.rung)
+    if existing:
+        _note_amendment_deviation(wd, amend, sections, version)
     with open(wd.lock_path, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(lock, fh, indent=2, sort_keys=True)
         fh.write("\n")
@@ -1089,6 +1126,54 @@ def write_wayfinder(wd: Workdir, gate: str, passed: bool, reason: str) -> None:
         fh.write(line + "\n")
 
 
+def hook_faults(wd: Workdir) -> list[str]:
+    """Hook faults the evidence logs can prove (§6.8), shared by G6 and the footer.
+
+    A session with runs.log lines but no verifiable heartbeat log, a `seen`
+    call with no `done`, and a kernel data-open with no matching run are all
+    faults. One exception: this session's own newest `seen`, when it is that
+    session's last record. `dda gate` writes its pre-hook `seen` before the
+    gate runs, so G6 would otherwise always find its own call in flight
+    (D1b) — no other `seen` is skipped, and a dangling `seen` mid-log, a
+    `seen` from another session, or no session id all still fail.
+    """
+    problems: list[str] = []
+    records = chain.read_records(runs_log(wd))
+    sessions = {str(r.get("session") or "") for r in records} - {""}
+    for s in sorted(sessions):
+        hp = heartbeat_log(s)
+        if not hp.is_file():
+            problems.append(f"session {s}: runs.log lines but no heartbeat log (hook fault, §6.8)")
+        else:
+            problems += [f"heartbeat {s}: {p}" for p in chain.verify(hp)[:2]]
+    seen = [(str(r.get("session")), str(r.get("call"))) for r in records
+            if r.get("type") == "seen" and r.get("call")]
+    donekeys = {(str(r.get("session")), str(r.get("call"))) for r in records
+                if r.get("type") == "done" and r.get("call")}
+    missing = [k for k in seen if k not in donekeys]
+    session_id = os.environ.get("HERMES_SESSION_ID") or ""
+    if session_id and missing:
+        own_recs = [r for r in records if str(r.get("session")) == session_id]
+        last = own_recs[-1] if own_recs else None
+        own = (session_id, str((last or {}).get("call")))
+        if last is not None and last.get("type") == "seen" and own in missing:
+            missing = [k for k in missing if k != own]
+    if missing:
+        problems.append("runs.log seen without done (hook fault): "
+                        + ", ".join(f"{s}/{c}" for s, c in missing[:5]))
+    run_ids = {str(r.get("call")) for r in records
+               if r.get("type") == "done" and r.get("kind") == "data" and r.get("call")}
+    stray = set()
+    for r in chain.read_records(audit_log(wd)):
+        if r.get("type") == "audit" and r.get("event") in ("open", "duckdb-read", "polars-read", "pyarrow-read"):
+            if r.get("aliases") and str(r.get("run_id") or "") not in run_ids:
+                stray.add(str(r.get("run_id") or "<none>"))
+    if stray:
+        problems.append(f"audit log shows data opens with no matching run ({', '.join(sorted(stray))}): "
+                        "hook fault or evasion (§6.8)")
+    return problems
+
+
 def gate_g6(wd: Workdir) -> tuple[bool, str, dict]:
     """Analyze gate (§3 stage 6): no orphan runs, frozen bodies, ledger reasons, heartbeat complete."""
     from . import kernel as _kernel
@@ -1098,13 +1183,18 @@ def gate_g6(wd: Workdir) -> tuple[bool, str, dict]:
         return False, "G6 fail: no spec.lock (run `dda lock` first)", {}
     state, detail, live = lockstate.quick_status(wd)
     if state != "valid":
-        return False, f"G6 fail: lock is not valid ({state}: {detail}); re-lock before Analyze", {}
+        return False, f"G6 fail: lock is not valid ({state}: {detail}); re-lock before Analyze", {
+            "major": f"lock state is not valid ({state}: {detail}) — tampered or rolled-back "
+                     "evidence stops the run (§3.2 case 8)"}
     comp = lockhash.compute(wd)
     if comp.lock_hash != lock["lock_hash"]:
-        return False, "G6 fail: lock does not match the live spec/config (run `dda lock --amend \"<reason>\"`)", {}
+        return False, "G6 fail: lock does not match the live spec/config (run `dda lock --amend \"<reason>\"`)", {
+            "major": "the spec, config, or a definition changed since the lock; re-lock as an "
+                     "amendment and ask whether the plan still holds (§7.1)"}
     last = last_lock_record(wd)
     if not last or last.get("lock_hash") != lock["lock_hash"]:
-        return False, "G6 fail: no ledger lock entry for this lock hash", {}
+        return False, "G6 fail: no ledger lock entry for this lock hash", {
+            "major": "no ledger entry for this lock hash: the lock state was rewritten (§3.2 case 8)"}
     chain_problems, _ = verify_all(wd)
     if chain_problems:
         problems.append(f"chains broken: {'; '.join(chain_problems[:3])}")
@@ -1182,34 +1272,14 @@ def gate_g6(wd: Workdir) -> tuple[bool, str, dict]:
     for vid in sorted(regs):
         if not any(v == vid and w for v, w in reg_ledger):
             problems.append(f"variant {vid!r} has no ledger entry with a reason")
-    # The kernel audit log is the independent second source (§6.8): every
-    # kernel data-open must map to a data `done` with the same run id.
-    run_ids = {str(r.get("call")) for r in dones if r.get("call")}
-    stray = set()
-    for r in chain.read_records(audit_log(wd)):
-        if r.get("type") == "audit" and r.get("event") in ("open", "duckdb-read", "polars-read", "pyarrow-read"):
-            if r.get("aliases") and str(r.get("run_id") or "") not in run_ids:
-                stray.add(str(r.get("run_id") or "<none>"))
-    if stray:
-        problems.append(f"audit log shows data opens with no matching run ({', '.join(sorted(stray))}): "
-                        "hook fault or evasion (§6.8)")
-    # Heartbeat complete: every session with runs.log lines has a verifiable
-    # heartbeat log, and every seen call id has a matching done.
-    sessions = {str(r.get("session") or "") for r in chain.read_records(runs_log(wd))} - {""}
-    for s in sorted(sessions):
-        hp = heartbeat_log(s)
-        if not hp.is_file():
-            problems.append(f"session {s}: runs.log lines but no heartbeat log (hook fault, §6.8)")
-        else:
-            problems += [f"heartbeat {s}: {p}" for p in chain.verify(hp)[:2]]
-    seen = {(str(r.get("session")), str(r.get("call"))) for r in chain.read_records(runs_log(wd))
-            if r.get("type") == "seen" and r.get("call")}
-    donekeys = {(str(r.get("session")), str(r.get("call"))) for r in chain.read_records(runs_log(wd))
-                if r.get("type") == "done" and r.get("call")}
-    missing = sorted(f"{s}/{c}" for s, c in seen - donekeys)
-    if missing:
-        problems.append(f"runs.log seen without done (hook fault): {', '.join(missing[:5])}")
+    # The kernel audit log is the independent second source (§6.8), and the
+    # heartbeat/seen-done checks live in hook_faults so the footer reports
+    # exactly what G6 checks (D4).
+    problems += hook_faults(wd)
     info = {"variants": len(regs), "runs": len(runs), "locked": locked, "orphans": sorted(orphans)}
+    if chain_problems:
+        info["major"] = ("an evidence chain does not verify (tampered or deleted); stop and ask "
+                         "(§3.2 case 8)")
     if problems:
         return False, "G6 fail: " + "; ".join(problems[:6]), info
     tried = len(regs) + ledger_summary(wd)["versions"]
@@ -1225,16 +1295,25 @@ def gate_g4(wd: Workdir) -> tuple[bool, str, dict]:
         return False, "no lock; run `dda lock`", {}
     state, detail, _ = lockstate.quick_status(wd)
     if state != "valid":
-        return False, f"lock not valid ({state}: {detail})", {}
+        # §7.2: tampered lock state or a lock that no longer recomputes is major.
+        return False, f"lock not valid ({state}: {detail})", {
+            "major": f"lock state is not valid ({state}: {detail}) — tampered or rolled-back "
+                     "evidence stops the run (§3.2 case 8)"}
     comp = lockhash.compute(wd)
     if comp.lock_hash != lock["lock_hash"]:
-        return False, "lock hash does not recompute", {}
+        return False, "lock hash does not recompute", {
+            "major": "the spec, config, or a definition changed since the lock; the plan yes no "
+                     "longer covers this state (§7.1)"}
     last = last_lock_record(wd)
     if not last or last.get("lock_hash") != lock["lock_hash"] or last.get("version") != lock["version"]:
-        return False, "spec.lock does not match the last ledger lock entry", {}
+        return False, "spec.lock does not match the last ledger lock entry", {
+            "major": "spec.lock does not match the ledger head: the lock state was rewritten or "
+                     "rolled back (§3.2 case 8)"}
     problems, merged = verify_all(wd)
     if problems:
-        return False, "evidence chain: " + "; ".join(problems), {}
+        return False, "evidence chain: " + "; ".join(problems), {
+            "major": "an evidence chain does not verify (tampered or deleted); stop and ask "
+                     "(§3.2 case 8)"}
     found = exposure(wd, lock["aliases"], lock.get("watermarks"))
     prior = lockhash.parse_sections(read_text_lf(wd.spec_path)).get("Prior exposure", "")
     recomputed = label_for(found, prior)

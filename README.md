@@ -121,6 +121,17 @@ low is the cheat that matters most, so it is the one the checks watch hardest.
 
 ## How to use it
 
+**One stop.** The agent writes the spec and the metric definitions, then runs
+`dda plan`. You get one screen and one command: `dda approve plan <digest>
+--yes "<your words>"`. That single yes covers the tier, the spec, the config,
+and the definitions, and the run then goes to completion without asking again.
+The only other stops are a major issue — something that changes what the plan
+says the answer is — and the publish sign-off at PUBLISH tier, which is always
+a separate yes. Every fix or judgment call the run makes on its own goes in the
+deviation log, and the report prints it. The log is self-reported: the
+cross-checks are the ones the footer already prints (amendments, variants
+tried, the gate history in wayfinder).
+
 **Install.** Paste this to your agent:
 
 > Install the spec-driven-data-analysis plugin, then use it for my next

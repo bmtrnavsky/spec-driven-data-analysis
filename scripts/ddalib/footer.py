@@ -101,6 +101,45 @@ def extract(text: str) -> dict[str, str] | None:
     return fields
 
 
+def _locked_variant(wd: Workdir) -> str:
+    try:
+        from . import kernel as _kernel
+        return _kernel.locked_variant_id(wd) or ""
+    except Exception:
+        return ""
+
+
+def _hook_faults(wd: Workdir) -> list[str]:
+    try:
+        return ledger.hook_faults(wd)
+    except Exception:
+        return []
+
+
+def _chain_problems(wd: Workdir) -> list[str]:
+    try:
+        problems, _ = ledger.verify_all(wd, merge=False)
+        return problems
+    except Exception:
+        return []
+
+
+def _deviations(wd: Workdir) -> list[dict]:
+    try:
+        from . import deviations as _deviations
+        return _deviations.read(wd)
+    except Exception:
+        return []
+
+
+def _plan_recorded(wd: Workdir) -> bool:
+    try:
+        from . import approvals as _approvals
+        return bool(_approvals.current_digest(wd, "plan"))
+    except Exception:
+        return False
+
+
 def expected(wd: Workdir) -> dict | None:
     lock = lockstate.read_lock(wd)
     if not lock:
@@ -117,6 +156,11 @@ def expected(wd: Workdir) -> dict | None:
         "n_tried": len(tried) + summ["versions"], "locked_at": lock.get("locked_at"),
         "config_approval": cfg_status.get("state"), "config_hash": cfg_status.get("config_hash") or "",
         "approver_names": cfg_status.get("approver_names") or [],
+        "locked_variant": _locked_variant(wd),
+        "hook_faults": _hook_faults(wd),
+        "chain_problems": _chain_problems(wd),
+        "deviations": _deviations(wd),
+        "has_plan": bool(_plan_recorded(wd)),
     }
     # Phase-8 evidence, when it exists (profile before results, verify after).
     try:
@@ -151,12 +195,21 @@ def check(wd: Workdir, text: str, short: bool = False) -> list[str]:
     fields = extract(text)
     if fields is None:
         return problems + ["missing provenance footer (an H2 '## Provenance' section; see `dda footer`)"]
-    required = SHORT_FIELDS if short else FULL_FIELDS
+    required = list(SHORT_FIELDS if short else FULL_FIELDS)
+    if not short and exp.get("has_plan"):
+        required.append("deviations")  # required only once a plan yes exists
     for f in required:
         if f not in fields:
             problems.append(f"footer field missing: {f}")
         elif _PLACEHOLDER.match(fields[f].strip(" .`*")):
             problems.append(f"footer field empty: {f}")
+    # Placeholders an author leaves behind (D3): a `<...>` token anywhere in a
+    # field, or the hardcoded "K reported", never verify.
+    for f, val in fields.items():
+        if re.search(r"<[^>]*>", val):
+            problems.append(f"footer field {f} keeps a <placeholder>: {val.strip()[:60]}")
+        if "K reported" in val:
+            problems.append(f"footer field {f} keeps the hardcoded 'K reported' placeholder")
     g = lambda k: fields.get(k, "")  # noqa: E731
     if g("lock hash"):
         hx = re.findall(r"[0-9a-f]{8,64}", g("lock hash").lower())
@@ -177,6 +230,29 @@ def check(wd: Workdir, text: str, short: bool = False) -> list[str]:
         nums = re.findall(r"\d+", g("variants"))
         if not nums or int(nums[0]) != exp["n_tried"]:
             problems.append(f"footer variants wrong (expected {exp['n_tried']} tried, incl. spec versions)")
+        lockvar = exp.get("locked_variant") or "none marked"
+        if lockvar.lower() not in g("variants").lower():
+            problems.append(f"footer variants omits the marked locked variant "
+                            f"(expected {lockvar!r})")
+    faults = exp.get("hook_faults") or []
+    if g("hook faults"):
+        claimed = g("hook faults").strip()
+        if faults and re.match(r"^(none|no)\b", claimed, re.IGNORECASE):
+            problems.append(f"footer hook faults says none but {len(faults)} fault(s) are recorded: "
+                            f"{faults[0][:80]}")
+        elif faults:
+            nums = re.findall(r"\d+", claimed)
+            if not nums or int(nums[0]) != len(faults):
+                problems.append(f"footer hook faults wrong (expected {len(faults)} recorded)")
+    if g("chain status") and exp.get("chain_problems"):
+        if "verified" in g("chain status").lower():
+            problems.append(f"footer chain status says verified but {len(exp['chain_problems'])} "
+                            f"problem(s) are recorded: {exp['chain_problems'][0][:80]}")
+    plan_devs = exp.get("deviations") or []
+    if g("deviations"):
+        nums = re.findall(r"\d+", g("deviations"))
+        if not nums or int(nums[0]) != len(plan_devs):
+            problems.append(f"footer deviations wrong (expected {len(plan_devs)} logged)")
     if g("definitions"):
         pins = sorted(set(re.findall(r"[a-z][a-z0-9_\-]*@[0-9][0-9A-Za-z.\-]*#[0-9a-f]+", g("definitions"))))
         if pins != exp["pins"]:
@@ -299,11 +375,14 @@ def skeleton(wd: Workdir, short: bool = False) -> str:
     except Exception:
         recorded = []
     yes_summary = "; ".join(recorded) if recorded else "none recorded"
+    faults = exp.get("hook_faults") or []
+    chain_problems = exp.get("chain_problems") or []
+    locked_var = exp.get("locked_variant") or "none marked"
     known = {
         "tier": exp["tier"] or "", "spec version": f"v{exp['version']}", "lock hash": exp["lock_hash"][:12],
         "lock timestamp": exp["locked_at"] or "", "lock label": exp["label"],
         "amendments": f"{exp['amendments']} ({exp['post_data_amendments']} post-data)",
-        "variants": f"{exp['n_tried']} tried (incl. spec versions), K reported, locked variant <id>",
+        "variants": f"{exp['n_tried']} tried (incl. spec versions), locked variant {locked_var}",
         "definitions": ", ".join(exp["pins"]) or "none", "sources": ", ".join(exp["aliases"]),
         "review": (f"config approval: {exp['config_approval'] or 'unknown'} "
                    f"({(exp['config_hash'] or '')[:12]}); "
@@ -317,11 +396,18 @@ def skeleton(wd: Workdir, short: bool = False) -> str:
         "kernel": kernel_default,
         "reproduce": reproduce_default,
         "correction evals": evals_default,
-        "hook faults": "none recorded",
+        "hook faults": (f"{len(faults)} recorded — {'; '.join(faults[:2])}" if faults
+                        else "none recorded"),
+        "chain status": ("verified" if not chain_problems
+                         else f"{len(chain_problems)} problem(s) — {chain_problems[0][:120]}"),
+        "deviations": f"{len(exp.get('deviations') or [])} logged",
         "caveats": "see report body",
         "generated": exp["locked_at"] or "unknown",
     }
-    fields = SHORT_FIELDS if short else FULL_FIELDS
+    fields = list(SHORT_FIELDS if short else FULL_FIELDS)
+    if not short:
+        i = fields.index("caveats")
+        fields[i:i] = ["chain status", "deviations"]
     return "## Provenance\n\n" + "\n".join(f"- **{f.capitalize()}:** {known.get(f, '')}" for f in fields) + "\n"
 
 

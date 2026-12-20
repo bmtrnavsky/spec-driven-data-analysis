@@ -13,6 +13,27 @@ session, with the guardrails live from the first `dda start`.
 Run every `dda` command alone: no `&&`, `;`, or pipes. A chained command
 is judged as ordinary shell, not as `dda`.
 
+## 0. The plan stop
+
+The run has **one** stop. After Define and Teardown, run `dda plan`. It prints
+one screen (question, decision, tier and rung, sources, metric pins — registry
+or proposed, cuts, thresholds, the config hash) and a 16-character digest.
+
+Block `needs_input` **exactly once**, at that stop, with reason
+`DDA plan stop: <digest16>`, carrying the summary and this command:
+`dda approve plan <digest16> --yes "<their words>"`. Never block again during
+the run unless `dda gate` exits 5 — then block with reason
+`DDA major: <one line>` — or a hard rule below applies. A plan yes never
+covers publishing: the G8 sign-off is its own block,
+`DDA publish sign-off: <digest16>`.
+
+Hard rules dda cannot see: no writes outside the workdir, no money, no
+irreversible action, no publishing without the sign-off, no acting on a
+credential you lack, and no second attempt at a step that already failed one
+genuine fix — those stop and ask. Every fix or judgment call you make on your
+own is logged with `dda deviation fix|call "<what>" --why "<why>"`, and the
+report prints the entries.
+
 ## 1. Offer
 
 On any data task, offer DDA once, in one line, before touching data:

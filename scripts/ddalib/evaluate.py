@@ -59,6 +59,7 @@ def evaluate(wd: Workdir, through: str = "G9", report: str | None = None) -> dic
     verdicts: dict[str, tuple[bool, str, dict]] = {}
     first_failure: str | None = None
     first_reason = ""
+    first_major = ""
     for gate in ORDER[:ORDER.index(through) + 1]:
         if gate != through and gate not in _requirements.applicable_gates(tier):
             verdicts[gate] = (True, f"{gate} N/A at {tier} (not required)",
@@ -69,14 +70,21 @@ def evaluate(wd: Workdir, through: str = "G9", report: str | None = None) -> dic
         except Exception as exc:  # fail closed: a crashing gate fails
             passed, reason, info = False, f"{gate} error: {type(exc).__name__}: {exc}", {}
         if first_failure is not None:
+            # A blocked gate keeps the earlier gate's major label (§7.2): the
+            # break that started the cascade is the one the agent acts on.
+            blocked_info = dict(info or {})
+            blocked_info["blocked_by"] = first_failure
+            if first_major:
+                blocked_info["major"] = first_major
             verdicts[gate] = (False,
                               f"{gate} blocked: {first_failure} fails: {first_reason} "
                               f"({gate} raw: {reason})",
-                              {"blocked_by": first_failure, **info})
+                              blocked_info)
         else:
             verdicts[gate] = (passed, reason, info)
             if not passed:
                 first_failure, first_reason = gate, reason
+                first_major = str((info or {}).get("major") or "")
     return {"verdicts": verdicts, "digest": verdict_digest(verdicts), "tier": tier}
 
 

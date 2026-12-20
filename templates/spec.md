@@ -1,7 +1,11 @@
 # Analysis spec
 
 Fill every section. Metrics cite registry pins only (name@version#hash),
-one pin per line, never formulas. Data sources cite config aliases only,
+one pin per line, never formulas. A new metric may pin a definition in
+`definitions/proposals/`; `dda approve plan` merges it into the registry when
+the user approves the plan. Reproduction tolerance takes `exact`, or
+`relative <eps>` / `absolute <eps>`; prose after a dash is ignored. Data
+sources cite config aliases only,
 one per bullet, for example "- `alias` — why it is needed". Audience,
 Destination, and Topics each take exactly one fixed choice (SPEC §4.1
 lists them); leave the section blank when unconstrained. Pattern tags:
