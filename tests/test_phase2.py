@@ -476,6 +476,12 @@ class TestUnbound(Base):
         self.bind("w-1")
         self.hook("runlog", "terminal", start, session="w-1", event="post_tool_call")
         self.assertEqual(chain.read_records(ledger.unbound_log()), [])
+        # The trial's actual first call chains a cd, so it is not a clean
+        # single dda invocation: the workdir name must still not be a hit.
+        wd = self.wd.root.as_posix()
+        chained = {"command": f"cd {wd} && dda.py start {wd}"}
+        self.hook("runlog", "terminal", chained, session="w-4")
+        self.assertEqual(chain.read_records(ledger.unbound_log()), [])
         rc, out, _ = self.cli("gate", "G4", str(self.wd.root))
         self.assertEqual(rc, 0, out)
         self.assertIn("pre-data", out)

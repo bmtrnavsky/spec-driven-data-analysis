@@ -310,6 +310,22 @@ class TestParentRule(Fixture):
         cmd = f'cd "{self.wd.root}" && dda start .'
         self.assertEqual(self.aliases("terminal", {"command": cmd}), set())
 
+    def test_dda_start_of_the_workdir_is_allowed(self):
+        # Every real run opens with `dda start <abs workdir>`: binding a
+        # workdir is not a read of its data root's parent (G-a), even when the
+        # call chains a `cd` and so is not a clean single dda invocation.
+        wd = self.wd.root.as_posix()
+        for cmd in (f'dda start "{wd}"',
+                    f'dda start "{wd}" --milestone m1',
+                    f'cd "{wd}" && dda.py start "{wd}"'):
+            self.assertEqual(self.aliases("terminal", {"command": cmd}), set(), cmd)
+
+    def test_dda_start_of_a_path_inside_the_root_still_counts(self):
+        self.assertEqual(self.aliases("terminal", {"command": f'dda start "{self.data.as_posix()}"'}), {"sales"})
+
+    def test_dda_meta_naming_the_workdir_still_counts(self):
+        self.assertEqual(self.aliases("terminal", {"command": f'dda meta "{self.wd.root.as_posix()}"'}), {"sales"})
+
     def test_ls_of_the_parent_still_counts(self):
         self.assertEqual(self.aliases("terminal", {"command": f'ls "{self.wd.root}"'}), {"sales"})
 

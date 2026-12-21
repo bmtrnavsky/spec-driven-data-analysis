@@ -28,7 +28,9 @@ authority goes in `dda deviation`, and the report prints it.
   `--check` (D3); the G9 credential regex no longer matches its own templates
   (D5); the missing-heads-mirror message names the current DDA_HOME (D6); the
   parent-directory rule ignores a path used only to set the working directory
-  and never applies to tools that cannot read files (G-a, G-b).
+  and never applies to tools that cannot read files (G-a, G-b); `dda start
+  <path>` counts as setting a workdir, not as naming a path, so a run's first
+  call no longer logs an unbound hit.
 
 
 ## 0.9.9 - 2026-12-19

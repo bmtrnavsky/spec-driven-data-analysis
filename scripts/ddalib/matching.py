@@ -194,15 +194,17 @@ _RECURSIVE_READ = re.compile(
     re.IGNORECASE)
 
 # Shell forms that only SET a working directory (G-a): their path names no
-# file the call reads.
+# file the call reads. `dda start <path>` binds a workdir the same way.
 _CWD_SETTER = re.compile(
     r"(?:^|[\s;&|(`])(?:cd|pushd|chdir|set-location|sl)\s+(?P<dir>[^\s;&|`)]+)"
-    r"|\bgit\b(?:\s+-c\s+\S+)*\s+-C\s*(?P<gitdir>[^\s;&|`)]+)",
+    r"|\bgit\b(?:\s+-c\s+\S+)*\s+-C\s*(?P<gitdir>[^\s;&|`)]+)"
+    r"|\bdda(?:\.(?:cmd|py|exe))?\s+start\b"
+    r"(?:\s+--(?:milestone|session)(?:=|\s+)\S+|\s+--rebind)*\s+(?P<ddadir>[^\s;&|`)]+)",
     re.IGNORECASE)
 
 
 def strip_cwd_setters(text: str) -> str:
-    """Drop `cd X` / `pushd X` / `git -C X` arguments: they read nothing (G-a)."""
+    """Drop `cd X` / `pushd X` / `git -C X` / `dda start X` arguments: they read nothing (G-a)."""
     return _CWD_SETTER.sub(" ", text)
 
 
