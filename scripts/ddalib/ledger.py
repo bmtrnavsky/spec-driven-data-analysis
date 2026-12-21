@@ -643,7 +643,12 @@ _GIT_SAFETY_SECRET_RES = (
     # (`secretKey <value>`, `myToken <value>`). The value must look like a
     # token (8+ secret-alphabet chars) so prose like "tokens expire soon"
     # does not match; the [: =/is] forms above already catch short values.
-    (_re.compile(r"(?<![A-Za-z0-9_])(?:api[_-]?key|client[_-]?secret|secret|passwd|password|token|auth)[A-Za-z0-9_]+"
+    # The glued suffix must contain an uppercase letter, digit, or underscore:
+    # "authoritative per-page" is auth + "orative" + the token "per-page", and
+    # an all-lowercase suffix is English prose, not a key name. `(?-i:[A-Z])` is
+    # case-sensitive even though the arm is compiled with IGNORECASE.
+    (_re.compile(r"(?<![A-Za-z0-9_])(?:api[_-]?key|client[_-]?secret|secret|passwd|password|token|auth)"
+                 r"[A-Za-z0-9_]*(?:(?-i:[A-Z])|[0-9_])[A-Za-z0-9_]*"
                  r"\s+[\"']?[A-Za-z0-9\-_+/=]{8,}[\"']?",
                  _re.IGNORECASE),
      "possible embedded credential"),

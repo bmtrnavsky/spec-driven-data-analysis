@@ -275,6 +275,38 @@ class TestGitSafetyCredentialRegex(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNotNone(self.reason(text))
 
+    def test_authoritative_per_page_prose_passes(self):
+        # G9 false positive (t_8dd685b3): the glued-key arm read "authoritative"
+        # as auth + "orative" and "per-page" as the 8-char token.
+        for text in ("authoritative per-page\n",
+                     "the authoritative per-page total\n",
+                     "The authoritative per-page breakdown is authoritative per-page.\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.reason(text))
+
+    def test_glued_key_names_still_fail(self):
+        cases = [
+            "password: hunter2\n",
+            'api_key="***"\n',
+            "token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abcdefghijklmnop.qrstuvwxyz\n",
+            "auth: Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+            'secret_key="***"\n',
+            'client_secret="***"\n',
+            "AKIAIOSFODNN7EXAMPLE\n",
+            "ghp_abcdefghijklmnopqrstuvwxyz012345\n",
+            "sk-ant-abcdefghijklmnop\n",
+            "secretKey hunter2hunter2value\n",
+            "myToken abcdefghijklmnop\n",
+            'password2 = "hunter2-secret-value"\n',
+            'secret2 = "hunter2-secret-value"\n',
+            "token2 abcdefghijklmnop\n",
+            "secret_key abcdefghijklmnop\n",
+            "client_secret abcdefghijklmnop\n",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertIsNotNone(self.reason(text))
+
 
 # ---------- D6: the heads-mirror message names the cause ----------
 
