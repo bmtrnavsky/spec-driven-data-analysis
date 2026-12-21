@@ -15,7 +15,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
-from ddalib import chain, footer, ledger, matching, stage8  # noqa: E402
+from ddalib import chain, deviations, footer, ledger, matching, stage8  # noqa: E402
 from ddalib.layout import Workdir  # noqa: E402
 
 SPEC = """# Analysis spec
@@ -362,6 +362,93 @@ class TestParentRule(Fixture):
         # The kernel bootstrap passes Path objects (`aliases_of`); `canon` is
         # the one place path text is normalized, so it must take PathLike too.
         self.assertEqual(matching.canon(self.data), matching.canon(str(self.data)))
+
+
+# ---------- G6 repair: a lost worker's dangling `seen` has a sanctioned close ----------
+
+class TestRunslogRepair(Fixture):
+    """Option (b): repair-runslog closes a dangling seen through the locked
+    appender, forces a deviation entry, discloses the repair in the footer,
+    and fails closed without a human reason or for a call that is not dangling."""
+
+    def setUp(self):
+        super().setUp()
+        chain.append(ledger.heartbeat_log("s1"), {"type": "hook", "hook": "runlog",
+                                                  "decision": "logged"})
+        chain.append(ledger.runs_log(self.wd),
+                     {"type": "seen", "session": "s1", "call": "c1", "tool": "search_files"})
+        chain.append(ledger.runs_log(self.wd),
+                     {"type": "done", "session": "s1", "call": "c2", "kind": "other"})
+        os.environ.pop("HERMES_SESSION_ID", None)
+
+    def _faults(self):
+        return [p for p in ledger.hook_faults(self.wd) if "seen without done" in p]
+
+    def _done_for(self, call):
+        return [r for r in chain.read_records(ledger.runs_log(self.wd))
+                if r.get("type") == "done" and r.get("call") == call]
+
+    def test_dangling_seen_fails_before_repair(self):
+        self.assertTrue(self._faults())
+
+    def test_repair_closes_the_seen_and_forces_a_deviation(self):
+        rc, out = self.cli("repair-runslog", "--call", "c1", "--why", "worker lost mid-call: EOFError")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(self._faults())
+        done = self._done_for("c1")
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0]["tool"], "search_files")
+        self.assertEqual(done[0]["repaired"]["why"], "worker lost mid-call: EOFError")
+        devs = deviations.read(self.wd)
+        self.assertEqual(len(devs), 1)
+        self.assertEqual(devs[0]["type"], "fix")
+        self.assertIn("c1", devs[0]["what"])
+        self.assertIn("worker lost mid-call", devs[0]["why"])
+
+    def test_repair_is_disclosed_in_the_footer(self):
+        self.lock()
+        rc, out = self.cli("repair-runslog", "--call", "c1", "--why", "worker lost mid-call")
+        self.assertEqual(rc, 0, out)
+        text = footer.skeleton(self.wd)
+        self.assertIn("1 repaired", text)
+        self.assertIn("c1", text)
+        self.assertEqual(footer.check(self.wd, text), [])
+
+    def test_repair_without_a_reason_fails_closed(self):
+        rc, out = self.cli("repair-runslog", "--call", "c1", "--why", "   ")
+        self.assertNotEqual(rc, 0, out)
+        self.assertTrue(self._faults())
+        self.assertFalse(self._done_for("c1"))
+        self.assertEqual(deviations.read(self.wd), [])
+
+    def test_repair_no_why_flag_fails_closed(self):
+        rc, out = self.cli("repair-runslog", "--call", "c1")
+        self.assertNotEqual(rc, 0, out)
+        self.assertTrue(self._faults())
+        self.assertFalse(self._done_for("c1"))
+
+    def test_repair_refuses_an_unknown_call(self):
+        rc, out = self.cli("repair-runslog", "--call", "c9", "--why", "guessing")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("no `seen` record", out)
+        self.assertFalse(self._done_for("c9"))
+
+    def test_repair_refuses_an_already_closed_call(self):
+        rc, out = self.cli("repair-runslog", "--call", "c1", "--why", "worker lost mid-call")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.cli("repair-runslog", "--call", "c1", "--why", "guessing again")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("already has a done", out)
+        self.assertEqual(len(self._done_for("c1")), 1)
+
+    def test_other_sessions_dangling_seen_still_fails_after_repair(self):
+        chain.append(ledger.heartbeat_log("s2"), {"type": "hook", "hook": "runlog",
+                                                  "decision": "logged"})
+        chain.append(ledger.runs_log(self.wd), {"type": "seen", "session": "s2", "call": "c7"})
+        os.environ["HERMES_SESSION_ID"] = "s1"
+        rc, out = self.cli("repair-runslog", "--call", "c1", "--why", "worker lost mid-call")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue([p for p in ledger.hook_faults(self.wd) if "s2/c7" in p])
 
 
 if __name__ == "__main__":

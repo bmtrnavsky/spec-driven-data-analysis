@@ -261,6 +261,14 @@ def cmd_deviation(args) -> int:
     return 0
 
 
+def cmd_repair_runslog(args) -> int:
+    wd = _wd(args)
+    rec = ledger.repair_runslog(wd, args.call, args.why, args.session)
+    print(f"repair-runslog: closed {rec['call']} ({rec['session']}) — deviation recorded; "
+          "the footer discloses the repair")
+    return 0
+
+
 def cmd_footer(args) -> int:
     wd = _wd(args)
     wd.require_initialized()
@@ -742,6 +750,15 @@ def build_parser() -> argparse.ArgumentParser:
         d.add_argument("workdir", nargs="?")
         d.add_argument("--milestone")
         d.set_defaults(func=cmd_deviation)
+
+    s = sub.add_parser("repair-runslog",
+                       help="close a dangling runs.log `seen` left by a lost worker (§6.8)")
+    s.add_argument("--call", required=True, help="the dangling call id (seen without done)")
+    s.add_argument("--why", required=True, help="human-recorded reason for the repair")
+    s.add_argument("--session", default=None, help="session id when the call id is not unique")
+    s.add_argument("workdir", nargs="?")
+    s.add_argument("--milestone")
+    s.set_defaults(func=cmd_repair_runslog)
 
     s = sub.add_parser("profile", help="snapshot/fingerprint every locked source (SPEC §10.3)")
     s.add_argument("workdir", nargs="?")

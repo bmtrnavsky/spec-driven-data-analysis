@@ -1174,6 +1174,60 @@ def hook_faults(wd: Workdir) -> list[str]:
     return problems
 
 
+def repaired_runslog_calls(wd: Workdir) -> list[dict]:
+    """`done` records appended by the sanctioned runs.log repair (§6.8)."""
+    return [r for r in chain.read_records(runs_log(wd))
+            if r.get("type") == "done" and r.get("repaired")]
+
+
+def repair_runslog(wd: Workdir, call: str, why: str, session: str | None = None) -> dict:
+    """Close a dangling `seen` a lost worker left open (§6.8).
+
+    A managed worker that dies mid-tool-call never delivers `post_tool_call`,
+    so the runs.log `seen` has no `done` and no agent act can close it. This
+    appends the missing `done` through the locked appender, marked `repaired`
+    with the human's reason, and forces a deviation entry so the footer
+    discloses it. Fails closed: no reason, no repair; a call that is not a
+    currently dangling `seen` is refused (no invented evidence).
+    """
+    wd.require_initialized()
+    why = " ".join(str(why or "").split())
+    if not why:
+        raise DdaError("repair-runslog needs a human-recorded reason (--why); refusing closed")
+    records = chain.read_records(runs_log(wd))
+    found = [r for r in records if r.get("type") == "seen" and str(r.get("call")) == call
+             and (session is None or str(r.get("session")) == session)]
+    if not found:
+        raise DdaError(f"repair-runslog: no `seen` record for call {call!r}"
+                       + (f" in session {session}" if session else "") + " — refusing to invent a done")
+    donekeys = {(str(r.get("session")), str(r.get("call"))) for r in records
+                if r.get("type") == "done" and r.get("call")}
+    dangling = [r for r in found if (str(r.get("session")), str(r.get("call"))) not in donekeys]
+    if not dangling:
+        raise DdaError(f"repair-runslog: call {call!r} already has a done record — nothing to repair")
+    keys = {(str(r.get("session")), str(r.get("call"))) for r in dangling}
+    if len(keys) > 1:
+        raise DdaError(f"repair-runslog: call {call!r} dangles in more than one session; pass --session")
+    s = dangling[-1]
+    rec = {"type": "done", "session": s.get("session"), "tool": s.get("tool") or "",
+           "call": call, "aliases": s.get("aliases") or [], "kind": "other", "variant": None,
+           "repaired": {"why": why[:500], "by": os.environ.get("HERMES_SESSION_ID") or "",
+                        "t": chain.now_iso()}}
+    chain.append(runs_log(wd), rec)
+    from . import deviations as _deviations
+    _deviations.append(wd, "fix",
+                       f"runs.log repair: closed dangling seen {call} (session {s.get('session')})",
+                       why, step="G6", commit=False)
+    try:
+        if in_git_repo(wd.root):
+            git_commit(wd.root, [runs_log(wd), _deviations.log_path(wd)],
+                       f"dda repair-runslog {call}: {why[:60]}"[:120],
+                       trailers=chain_head_trailers(wd))
+    except (DdaError, OSError):
+        pass  # the records are chained; the commit is best effort (like a deviation)
+    return rec
+
+
 def gate_g6(wd: Workdir) -> tuple[bool, str, dict]:
     """Analyze gate (§3 stage 6): no orphan runs, frozen bodies, ledger reasons, heartbeat complete."""
     from . import kernel as _kernel

@@ -132,6 +132,13 @@ def _deviations(wd: Workdir) -> list[dict]:
         return []
 
 
+def _runslog_repairs(wd: Workdir) -> list[dict]:
+    try:
+        return ledger.repaired_runslog_calls(wd)
+    except Exception:
+        return []
+
+
 def _plan_recorded(wd: Workdir) -> bool:
     try:
         from . import approvals as _approvals
@@ -160,6 +167,7 @@ def expected(wd: Workdir) -> dict | None:
         "hook_faults": _hook_faults(wd),
         "chain_problems": _chain_problems(wd),
         "deviations": _deviations(wd),
+        "runslog_repairs": _runslog_repairs(wd),
         "has_plan": bool(_plan_recorded(wd)),
     }
     # Phase-8 evidence, when it exists (profile before results, verify after).
@@ -376,8 +384,17 @@ def skeleton(wd: Workdir, short: bool = False) -> str:
         recorded = []
     yes_summary = "; ".join(recorded) if recorded else "none recorded"
     faults = exp.get("hook_faults") or []
+    repairs = exp.get("runslog_repairs") or []
     chain_problems = exp.get("chain_problems") or []
     locked_var = exp.get("locked_variant") or "none marked"
+    hook_faults_text = (f"{len(faults)} recorded — {'; '.join(faults[:2])}" if faults
+                        else "none recorded")
+    if repairs:
+        # A repaired dangling `seen` is no longer a fault, but the footer must
+        # still disclose it (§6.8 repair path).
+        hook_faults_text += (f"; {len(repairs)} repaired ("
+                             + "; ".join(f"{r.get('call')}: {str((r.get('repaired') or {}).get('why') or '')[:60]}"
+                                         for r in repairs[:2]) + ")")
     known = {
         "tier": exp["tier"] or "", "spec version": f"v{exp['version']}", "lock hash": exp["lock_hash"][:12],
         "lock timestamp": exp["locked_at"] or "", "lock label": exp["label"],
@@ -396,8 +413,7 @@ def skeleton(wd: Workdir, short: bool = False) -> str:
         "kernel": kernel_default,
         "reproduce": reproduce_default,
         "correction evals": evals_default,
-        "hook faults": (f"{len(faults)} recorded — {'; '.join(faults[:2])}" if faults
-                        else "none recorded"),
+        "hook faults": hook_faults_text,
         "chain status": ("verified" if not chain_problems
                          else f"{len(chain_problems)} problem(s) — {chain_problems[0][:120]}"),
         "deviations": f"{len(exp.get('deviations') or [])} logged",
