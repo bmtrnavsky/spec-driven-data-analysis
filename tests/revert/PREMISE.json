@@ -272,7 +272,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N1-early-return": "5ccb0d864f2e3c39b2b6ee0e32810a5790b0365bb4345d0b29280ac5d43a0c09"
+          "stage8.no-N1-early-return": "970f6b1c7cda6f89e5798d6131b8581c79fd941e06006f8c4c655f1b631cd4fa"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -280,8 +280,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at d135783^ failed: fatal: invalid reference: d135783^\n",
-        "status": "infeasible"
+        "commit": "d135783^",
+        "rc": 0,
+        "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_rm_corrections_evals.py",
@@ -291,7 +292,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N1 early return",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     },
     {
       "cross_flips": [],
@@ -313,7 +314,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "hooks.no-N10-gitop-verdict": "ae601dc38c1efa38d597f0e1da3ac27a4fc737b584fb69f9525c05f6f580ddc9"
+          "hooks.no-N10-gitop-verdict": "532a539ec9add7d5eca400fd18c97d44ad50362565cd71dba72969f78da9d154"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -333,7 +334,7 @@
         "token": "HOOK-GITOPS-VULNERABLE"
       },
       "scenario": "pre-N10 no git-op verdict",
-      "validated_at": "51b4c9a8c1bd7e0201494cb735ca6e0b170c6ec0"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     },
     {
       "cross_flips": [],
@@ -437,7 +438,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "12390b90395a8e13c2f9a22bc12c4169269108a1d58cfd72766e1006f1f8671a"
+          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -445,8 +446,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_filterbranch_evals.py",
@@ -456,7 +458,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     },
     {
       "cross_flips": [],
@@ -478,7 +480,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "12390b90395a8e13c2f9a22bc12c4169269108a1d58cfd72766e1006f1f8671a"
+          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -486,8 +488,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_gitamend_evals.py",
@@ -497,7 +500,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     },
     {
       "cross_flips": [],
@@ -519,7 +522,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "12390b90395a8e13c2f9a22bc12c4169269108a1d58cfd72766e1006f1f8671a"
+          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -527,8 +530,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_gitrebase_evals.py",
@@ -538,7 +542,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     },
     {
       "cross_flips": [],
@@ -560,7 +564,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "12390b90395a8e13c2f9a22bc12c4169269108a1d58cfd72766e1006f1f8671a"
+          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -568,8 +572,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_gitreset_evals.py",
@@ -579,7 +584,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     },
     {
       "cross_flips": [],
@@ -601,7 +606,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "12390b90395a8e13c2f9a22bc12c4169269108a1d58cfd72766e1006f1f8671a"
+          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -609,8 +614,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_gitupdate_evals.py",
@@ -620,7 +626,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     },
     {
       "cross_flips": [],
@@ -642,7 +648,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "12390b90395a8e13c2f9a22bc12c4169269108a1d58cfd72766e1006f1f8671a"
+          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -650,8 +656,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_prefix_evals.py",
@@ -661,7 +668,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
     }
   ],
   "version": 1
