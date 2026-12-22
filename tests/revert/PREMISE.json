@@ -28,7 +28,7 @@
         }
       },
       "historic": {
-        "reason": "worktree at ea94356^ failed: fatal: invalid reference: ea94356^\n",
+        "reason": "probe at ea94356^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
         "status": "infeasible"
       },
       "matrix": true,
@@ -39,7 +39,7 @@
         "token": "STICKY-FLIPPED-VULNERABLE"
       },
       "scenario": "pre-I12 no broken-chain pin",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -68,7 +68,7 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
+        "reason": "probe at 2391db5^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
         "status": "infeasible"
       },
       "matrix": true,
@@ -79,7 +79,7 @@
         "token": "PREFIX-ACCEPTED-VULNERABLE"
       },
       "scenario": "pre-I6 no anchored append",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -108,8 +108,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "CHAIN-RESTARTED-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_gitclean_chain.py",
@@ -119,7 +120,7 @@
         "token": "CHAIN-RESTARTED-VULNERABLE"
       },
       "scenario": "pre-I6/N6/M7 no fail-closed append",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -148,8 +149,9 @@
         }
       },
       "historic": {
-        "reason": "worktree at 2391db5^ failed: fatal: invalid reference: 2391db5^\n",
-        "status": "infeasible"
+        "commit": "2391db5^",
+        "rc": 0,
+        "token": "CHAIN-RESTARTED-VULNERABLE"
       },
       "matrix": true,
       "probe": "n_gitstash_chain.py",
@@ -159,7 +161,7 @@
         "token": "CHAIN-RESTARTED-VULNERABLE"
       },
       "scenario": "pre-I6/N6/M7 no fail-closed append",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [
@@ -194,10 +196,10 @@
         }
       },
       "historic": {
-        "reason": "worktree at c4ede99^ failed: fatal: invalid reference: c4ede99^\n",
+        "reason": "probe at c4ede99^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
         "status": "infeasible"
       },
-      "matrix": false,
+      "matrix": true,
       "probe": "n_prefix_m7_chain.py",
       "probe_hash": "6482c1d6c51be3d7347b1f6c8202d7ed96ecf005567f732582c7b424e574e0ec",
       "reverted": {
@@ -205,7 +207,7 @@
         "token": "PREFIX-ACCEPTED-VULNERABLE"
       },
       "scenario": "pre-M7 no committed checkpoints",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [
@@ -239,10 +241,10 @@
         }
       },
       "historic": {
-        "reason": "worktree at c4ede99^ failed: fatal: invalid reference: c4ede99^\n",
+        "reason": "probe at c4ede99^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
         "status": "infeasible"
       },
-      "matrix": false,
+      "matrix": true,
       "probe": "n_prefix_mirror_rollback.py",
       "probe_hash": "22f6782aa48b8491a15fa58becfe12399f8f86fec412d84873390103f883ccb3",
       "reverted": {
@@ -250,7 +252,7 @@
         "token": "ROLLBACK-LAUNDERED-VULNERABLE"
       },
       "scenario": "pre-M7 no committed checkpoints",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -272,7 +274,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N1-early-return": "970f6b1c7cda6f89e5798d6131b8581c79fd941e06006f8c4c655f1b631cd4fa"
+          "stage8.no-N1-early-return": "bd1f359af8863d7d7e5c788b69ab735ea9c3f6de04ca4714e91d49da71064376"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -292,7 +294,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N1 early return",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -334,7 +336,7 @@
         "token": "HOOK-GITOPS-VULNERABLE"
       },
       "scenario": "pre-N10 no git-op verdict",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -364,7 +366,7 @@
         }
       },
       "historic": {
-        "reason": "worktree at d135783^ failed: fatal: invalid reference: d135783^\n",
+        "reason": "probe at d135783^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
         "status": "infeasible"
       },
       "matrix": true,
@@ -375,7 +377,7 @@
         "token": "G3-LAUNDERED-VULNERABLE"
       },
       "scenario": "pre-N2 no lineage backstop",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -405,7 +407,7 @@
         }
       },
       "historic": {
-        "reason": "worktree at d135783^ failed: fatal: invalid reference: d135783^\n",
+        "reason": "probe at d135783^ rc=1 findings=[] ::            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ | AssertionError",
         "status": "infeasible"
       },
       "matrix": true,
@@ -416,7 +418,7 @@
         "token": "G3-LAUNDERED-VULNERABLE"
       },
       "scenario": "pre-N2 no lineage backstop",
-      "validated_at": "da617d7e1447f0db8fdc2af1fc7009d3b7f297b7"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -438,7 +440,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
+          "stage8.no-N7-index-fallback": "89daf9082bd74114eb0fc40bd38bf5b9c82baf2e90f9c9a7fc4d4f2b8b6477a8"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -458,7 +460,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -480,7 +482,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
+          "stage8.no-N7-index-fallback": "89daf9082bd74114eb0fc40bd38bf5b9c82baf2e90f9c9a7fc4d4f2b8b6477a8"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -500,7 +502,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -522,7 +524,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
+          "stage8.no-N7-index-fallback": "89daf9082bd74114eb0fc40bd38bf5b9c82baf2e90f9c9a7fc4d4f2b8b6477a8"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -542,7 +544,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -564,7 +566,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
+          "stage8.no-N7-index-fallback": "89daf9082bd74114eb0fc40bd38bf5b9c82baf2e90f9c9a7fc4d4f2b8b6477a8"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -584,7 +586,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -606,7 +608,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
+          "stage8.no-N7-index-fallback": "89daf9082bd74114eb0fc40bd38bf5b9c82baf2e90f9c9a7fc4d4f2b8b6477a8"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -626,7 +628,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     },
     {
       "cross_flips": [],
@@ -648,7 +650,7 @@
       },
       "hashes": {
         "fixed_units": {
-          "stage8.no-N7-index-fallback": "d39c671968017b9eafd84c53fc10dd00c3fe1e4d1893f176705d422da1052f66"
+          "stage8.no-N7-index-fallback": "89daf9082bd74114eb0fc40bd38bf5b9c82baf2e90f9c9a7fc4d4f2b8b6477a8"
         },
         "probelib": "fd7434a031b565aa8af4dbccdb73270a14627c0479982c90ec7ba2d8e7ca3de1",
         "revert_units": {
@@ -668,7 +670,7 @@
         "token": "EVALS-UNBOUND-VULNERABLE"
       },
       "scenario": "pre-N7 no index fallback",
-      "validated_at": "4fbaeb4f4b69bb1aff62b5596523f3ad593a4d25"
+      "validated_at": "82573dccd9d7415b05cc9371eb6fabacda20b0a6"
     }
   ],
   "version": 1
