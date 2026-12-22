@@ -54,9 +54,22 @@ from .matching import canon
 
 # Required baseline data stack, always installed and pinned (§10.1a).
 # `sklearn` is the import name for scikit-learn; everything else imports
-# under its distribution name.
+# under its distribution name (underscores there normalize to dashes).
 BASELINE = ("pandas", "numpy", "pyarrow", "polars", "duckdb", "scipy", "statsmodels", "sklearn",
             "matplotlib", "seaborn", "openpyxl", "xlrd", "ipykernel", "IPython", "jupyter_client")
+
+# The pinned set lives in one requirements-style file in the plugin, so the
+# same pins drive the install (`dda baseline install`) and the check.
+BASELINE_LOCK = Path(__file__).with_name("kernel-baseline.lock")
+
+# Import name -> distribution name, for the baseline packages where they differ.
+DIST_NAMES = {"sklearn": "scikit-learn"}
+
+
+def dist_name(pkg: str) -> str:
+    """Distribution name for a baseline import name, normalized as pip writes it."""
+    return DIST_NAMES.get(pkg, pkg).lower().replace("_", "-")
+
 
 # Test/harness channel for baseline stubs (lets the missing-baseline
 # refusal reproduce on any host, with or without the real stack). It is
@@ -341,11 +354,125 @@ def baseline_versions() -> tuple[dict[str, str | None], list[str]]:
             versions[pkg] = None
             continue
         try:
-            versions[pkg] = importlib.metadata.version(pkg if pkg != "sklearn" else "scikit-learn")
+            versions[pkg] = importlib.metadata.version(dist_name(pkg))
         except importlib.metadata.PackageNotFoundError:
             versions[pkg] = "unknown"
     missing = sorted(p for p, v in versions.items() if v is None)
     return versions, missing
+
+
+def baseline_lock() -> dict[str, str]:
+    """The pinned baseline as {distribution: version}, read from kernel-baseline.lock.
+
+    Fail closed: a missing or malformed lockfile, or one that does not pin
+    every baseline package, is an error and never an empty pin set.
+    """
+    try:
+        text = read_text_lf(BASELINE_LOCK)
+    except OSError as exc:
+        raise DdaError(f"baseline lockfile unreadable ({BASELINE_LOCK}): {exc.strerror or exc}") from None
+    pins: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        name, sep, ver = line.partition("==")
+        if not sep or not name.strip() or not ver.strip():
+            raise DdaError(f"baseline lockfile line is not `name==version`: {line!r} ({BASELINE_LOCK})")
+        pins[dist_name(name.strip())] = ver.strip()
+    unpinned = [p for p in BASELINE if dist_name(p) not in pins]
+    if unpinned:
+        raise DdaError(f"baseline lockfile does not pin: {', '.join(unpinned)} ({BASELINE_LOCK})")
+    return pins
+
+
+def _baseline_dir() -> str:
+    """The test/harness stub dir, read from the parent's own environment.
+
+    Validated when set: a named-but-missing dir is an error, never a silent
+    "check the real stack instead".
+    """
+    d = os.environ.get(BASELINE_DIR_ENV) or ""
+    if d and not os.path.isdir(d):
+        raise DdaError(f"{BASELINE_DIR_ENV} names a missing directory: {d!r}")
+    return d
+
+
+def baseline_report() -> dict:
+    """Check the baseline against the kernel interpreter, as `dda run` will see it (§10.1a).
+
+    Runs the same isolated `--check-baseline` preflight `dda run` uses, with
+    the same child env allowlist, so `dda doctor` reports the gap before the
+    work starts instead of at kernel launch. Returns
+    {versions, missing, wrappers}.
+    """
+    bootstrap = str(Path(__file__).resolve().parent / "kernel_bootstrap.py")
+    env = {k: os.environ[k] for k in CHILD_ENV_ALLOW if k in os.environ}
+    versions, missing, wrappers = _preflight_baseline(bootstrap, env, _baseline_dir())
+    return {"versions": versions, "missing": missing, "wrappers": wrappers}
+
+
+def baseline_install_argv() -> list[str]:
+    """The exact command that installs the pinned set into the kernel interpreter.
+
+    uv when it is on PATH (the plugin venv is uv-managed and ships no pip),
+    otherwise the interpreter's own pip.
+    """
+    uv = shutil.which("uv")
+    if uv:
+        return [uv, "pip", "install", "--python", sys.executable, "-r", str(BASELINE_LOCK)]
+    return [sys.executable, "-m", "pip", "install", "-r", str(BASELINE_LOCK)]
+
+
+def do_baseline_install(yes: str) -> tuple[int, list[str]]:
+    """Install the whole pinned baseline after the user's yes, then verify each package.
+
+    Partial failure stops and reports: a package still missing or off its pin
+    after the install fails the whole path, because the kernel refuses to
+    start on an incomplete stack (§10.1a). Returns (exit code, report lines).
+    """
+    if not (yes or "").strip():
+        raise DdaError('the install needs the user\'s yes: dda baseline install --yes "<their words>"')
+    pins = baseline_lock()
+    argv = baseline_install_argv()
+    lines = [f"installing {len(BASELINE)} pinned baseline package(s) into {sys.executable}",
+             "  " + " ".join(argv)]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
+    except OSError as exc:
+        lines.append(f"FAIL install did not start: {exc.strerror or exc}")
+        return 1, lines
+    if proc.returncode != 0:
+        lines.append(f"FAIL install exited {proc.returncode}; nothing was verified:")
+        lines.append((proc.stderr or proc.stdout).strip()[-1500:])
+        return proc.returncode or 1, lines
+    rep = baseline_report()
+    bad, drifted = [], []
+    for pkg in BASELINE:
+        want = pins[dist_name(pkg)]
+        have = rep["versions"].get(pkg)
+        # Importability is the §10.1a contract and the only fatal verdict: an
+        # unimportable package refuses the kernel. A different version still
+        # starts, so it is reported on the line, not failed.
+        ok = have is not None
+        off_pin = ok and have != want
+        lines.append(f"  {'ok  ' if ok else 'FAIL'} {dist_name(pkg)} {have or 'missing'}"
+                     + ("" if ok and not off_pin else f" (pinned {want})")
+                     + (" — different version" if off_pin else ""))
+        if not ok:
+            bad.append(dist_name(pkg))
+        elif off_pin:
+            drifted.append(dist_name(pkg))
+    if bad:
+        lines.append(f"baseline NOT complete: {len(bad)} of {len(BASELINE)} failed "
+                     f"({', '.join(bad)}) — `dda run` will refuse to start")
+        return 1, lines
+    if drifted:
+        lines.append(f"baseline complete; {len(drifted)} of {len(BASELINE)} off the pinned version "
+                     f"({', '.join(drifted)}) — it starts, but the environment hash will differ")
+        return 0, lines
+    lines.append(f"baseline complete: {len(BASELINE)} of {len(BASELINE)} at the pinned versions")
+    return 0, lines
 
 
 def environment_hash(versions: dict[str, str | None], kernel_yaml: bytes | None) -> str:
@@ -355,15 +482,15 @@ def environment_hash(versions: dict[str, str | None], kernel_yaml: bytes | None)
     return hashlib.sha256(("\n".join(lines) + "\n").encode("utf-8")).hexdigest()
 
 
-def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[dict, list[str]]:
+def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[dict, list[str], dict]:
     """Parent-owned baseline check, in an isolated child interpreter.
 
     Runs `kernel_bootstrap --check-baseline` with the exact env the real
     kernel will get (plus the parent-supplied stub dir on argv, never via
-    the environment), and returns (versions, missing). The record's
-    baseline verdict comes from here — never from the kernel's own
-    status file, which user code can rewrite. Fail closed: any preflight
-    failure looks like a missing stack, not a pass.
+    the environment), and returns (versions, missing, wrappers). The record's
+    baseline verdict comes from here — never from the kernel's own status
+    file, which user code can rewrite. Fail closed: any preflight failure
+    looks like a missing stack, not a pass.
     """
     argv = [sys.executable, "-I", "-P", bootstrap, "--check-baseline",
             baseline_dir if baseline_dir else "-"]
@@ -372,14 +499,15 @@ def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[d
                               errors="replace", timeout=120)
         payload = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        return {}, ["preflight did not complete"]
+        return {}, ["preflight did not complete"], {}
     if not isinstance(payload, dict) or proc.returncode != 0 and not payload.get("missing"):
-        return {}, ["preflight did not complete"]
+        return {}, ["preflight did not complete"], {}
     versions = payload.get("versions")
     missing = payload.get("missing")
+    wrappers = payload.get("wrappers")
     if not isinstance(versions, dict) or not isinstance(missing, list):
-        return {}, ["preflight returned an invalid report"]
-    return versions, [str(m) for m in missing]
+        return {}, ["preflight returned an invalid report"], {}
+    return versions, [str(m) for m in missing], wrappers if isinstance(wrappers, dict) else {}
 
 
 def _read_child_status(status_path: Path, run_id: str) -> tuple[dict, bool]:
@@ -516,9 +644,7 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     # the parent, validated, and frozen into the policy. It is stripped
     # from the child env below: user code must not be able to inject a
     # stub directory that shadows the real data stack.
-    baseline_dir = os.environ.get(BASELINE_DIR_ENV) or ""
-    if baseline_dir and not os.path.isdir(baseline_dir):
-        raise DdaError(f"{BASELINE_DIR_ENV} names a missing directory: {baseline_dir!r}")
+    baseline_dir = _baseline_dir()
     cfg = load_config(wd)
     roots: dict[str, list[str]] = {}
     hosts: set[str] = set()
@@ -597,10 +723,11 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     # it: a forged status claiming a complete stack can never upgrade the
     # record. If the stack is incomplete the run is refused here, before
     # any user code executes.
-    versions, missing = _preflight_baseline(bootstrap, env, baseline_dir)
+    versions, missing, _wrappers = _preflight_baseline(bootstrap, env, baseline_dir)
     if missing:
         raise DdaError(f"dda kernel does not start: missing baseline packages: "
-                       f"{', '.join(missing)} (§10.1a)")
+                       f"{', '.join(missing)} (§10.1a); install the pinned set: "
+                       f"dda baseline install --yes \"<their words>\"")
     env_hash = environment_hash(versions, ky_text.encode("utf-8") if ky_text is not None else None)
     t0 = time.time()
     # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
@@ -716,6 +843,7 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     return record
 
 
-__all__ = ["BASELINE", "HEADER_FIELDS", "VARIANT_LABELS", "variant_key", "registrations", "find_registration",
-           "frozen_hash", "run_entries", "locked_variant_id", "register_variant", "mark_locked", "do_meta",
-           "do_run", "baseline_versions", "environment_hash"]
+__all__ = ["BASELINE", "BASELINE_LOCK", "DIST_NAMES", "dist_name", "HEADER_FIELDS", "VARIANT_LABELS", "variant_key",
+           "registrations", "find_registration", "frozen_hash", "run_entries", "locked_variant_id", "register_variant",
+           "mark_locked", "do_meta", "do_run", "baseline_versions", "baseline_lock", "baseline_report",
+           "baseline_install_argv", "do_baseline_install", "environment_hash"]

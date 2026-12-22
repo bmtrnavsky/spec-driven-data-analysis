@@ -64,7 +64,19 @@ or the profiles your board can assign to.
    plainly: the guardrails are not running in this agent's profile, and
    `dda install` prints the block to add to its config. Do not edit hook
    config yourself: the guarded agent never installs its own guards.
-4. Run the loop (SPEC.md §3):
+4. Kernel baseline, before the work starts: `dda doctor` must show
+   `[kernel-baseline]` with no FAIL. A `FAIL` means a baseline package is
+   missing or unimportable and `dda run` will refuse: do not start, and do not
+   install anything yourself. Report what is missing, the pinned versions, the
+   interpreter it targets, and the exact command the section names, and ask
+   once. On a yes, run `dda baseline install --yes "<their words>"`, then
+   `dda doctor` again and read the per-package result back to them. A package
+   still missing stops the work: say which one. Install only before a run,
+   never during one. A `warn` line (`baseline-wrap:*`) is not that: the package
+   is installed and the run proceeds, but that library's native guardrail is
+   detect-only, so say so once and carry it into the report (§10.1b). Packages
+   a project adds go in `.analysis/kernel.yaml`, not in the baseline.
+5. Run the loop (SPEC.md §3):
    Intake -> Define -> Economy+Tier -> Teardown -> LOCK -> Profile -> Analyze -> Verify -> Report -> Archive.
 
 ## 4. Card opener (routed work)
@@ -77,9 +89,12 @@ Paste this at the top of the analyst's card, filled in:
        (not a dda workdir? dda init <ABS_WORKDIR>, then dda start <ABS_WORKDIR>)
     2. Second tool call: dda status. Confirm the workdir, and confirm "hooks: seen".
        Hooks not seen: block the card, "DDA guardrails are not running in this profile."
-    3. At each human stop (spec, tier, config, report), block the card with the exact
+    3. Before any run: dda doctor. If [kernel-baseline] shows FAIL, report it and ask;
+       on a yes run dda baseline install --yes "<their words>", then dda doctor again.
+       A warn on baseline-wrap:* does not block: note it and run.
+    4. At each human stop (spec, tier, config, report), block the card with the exact
        `dda approve ...` command for the user to run in their own terminal.
-    4. Keep every data read in this session. A subagent is a new, unbound session.
+    5. Keep every data read in this session. A subagent is a new, unbound session.
        The reviewer is `dda review run`, never a subagent.
 
 ## Hard rules
@@ -89,4 +104,5 @@ Paste this at the top of the analyst's card, filled in:
 - Never run `dda approve`, `dda release`, or `dda abandon`. They are the user's,
   typed in their own terminal (SPEC §4.5, §6.0). The hooks refuse them anyway.
 - No data reads in subagents. Their reads are unbound and label the lock post-data.
+- Never install baseline packages without a human yes, and never during a run.
 - The user can say no to DDA. Respect it and disclose it once.

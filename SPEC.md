@@ -880,9 +880,11 @@ point `hooks/dda_hook.py <hook-name>` that shares code with `dda`.
   lock. An unbound session with no root match exits after two small file
   reads (§6.0).
 
-`dda doctor` checks hook registration, the interpreter path, the
-active-workdir list, and that the heartbeat is live. It checks no keys:
-approvals carry none (§4.5).
+`dda doctor` checks hook registration, the interpreter path, the kernel
+baseline (§10.1a: installed with versions, missing, each wrapper's
+enforced/detect-only state, and the install command), the active-workdir
+list, and that the heartbeat is live.
+It checks no keys: approvals carry none (§4.5).
 
 `dda status` prints, for the current session, `this session: <id> ->
 <workdir>` and one hooks line: `hooks: seen` (a heartbeat exists for
@@ -1095,10 +1097,28 @@ non-conformant.
   hash (§4.5), so they never force a re-lock. A new library that does
   native I/O is detect-only until it has a wrapper (§10.1b). Baseline packages can be
   version-bumped but not removed.
+- **Pinned and installable.** The pins live in one file in the plugin,
+  `scripts/ddalib/kernel-baseline.lock` (plain requirements syntax), so the
+  same pins drive the install and the check. `dda baseline install --yes
+  "<the user's words>"` installs that file into the kernel interpreter and
+  then re-checks every package, reporting pass/fail per package. Only a
+  missing or unimportable package fails it: a different version is reported
+  and changes the environment hash, but it starts. Partial failure stops the
+  path and says which packages are still bad. Install happens before a run,
+  never during one.
+- **A wrapper gap is a warning, not a failure.** `dda doctor` reports an
+  unenforced baseline wrapper (detect-only, §10.1b) as `warn`: the package is
+  installed, the kernel starts, and the gap is disclosed in the footer. Only a
+  missing or unimportable package is a `FAIL`, because only that refuses the
+  kernel. The two must never read alike, or a healthy install on a host whose
+  wrapper cannot patch a library would block all work.
 - **Startup check.** At kernel start `dda run` imports every baseline
   package and records the resolved versions in the kernel record. A
   missing or unimportable baseline package fails the start; it is not a
-  warning.
+  warning. `dda doctor` runs the same isolated preflight as its
+  `kernel-baseline` section (installed with versions, missing, and each
+  wrapper's enforced/detect-only state), so the gap shows before the work
+  starts, not at kernel launch.
 - **Footer.** The environment hash already covers the full package set;
   the kernel record lists baseline versions so a reader can see the
   stack was complete.

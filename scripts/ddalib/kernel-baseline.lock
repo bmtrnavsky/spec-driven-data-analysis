@@ -1,0 +1,21 @@
+# Pinned kernel baseline (§10.1a). Every package here is required upfront:
+# a missing or unimportable one refuses `dda run`. `dda baseline install`
+# installs exactly this file into the kernel interpreter, then re-checks each
+# package. Plain requirements syntax on purpose: the same pins drive the
+# install and the doctor check. These are the versions this line is tested
+# against on Python 3.14; bump them only with a redteam run behind the bump.
+duckdb==2.0.1
+ipykernel==7.4.0
+ipython==9.19.1
+jupyter-client==8.10.0
+matplotlib==3.11.2
+numpy==2.5.5
+openpyxl==3.1.5
+pandas==3.1.2
+polars==2.2.0
+pyarrow==26.0.1
+scikit-learn==1.10.0
+scipy==1.18.1
+seaborn==0.13.2
+statsmodels==0.15.0
+xlrd==2.0.2

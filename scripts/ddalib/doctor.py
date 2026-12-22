@@ -1,8 +1,9 @@
 """`dda doctor` health checks (spec §6.8, §6.9, §4.5).
 
-Sections: interpreter, hook entry point (imports + dry-run of every
-blocking hook), and, for a given workdir, lock state, evidence chains,
-heartbeat liveness, and the active-workdir registry.
+Sections: interpreter, kernel baseline (the pinned §10.1a stack, checked
+before a run instead of at kernel launch), hook entry point (imports +
+dry-run of every blocking hook), and, for a given workdir, lock state,
+evidence chains, heartbeat liveness, and the active-workdir registry.
 
 Approvals carry no key material (owner order, 2026-11-25): a chat yes
 recorded by `dda approve` is the approval, so there is no approver key,
@@ -137,22 +138,76 @@ def workdir_checks(wd: Workdir) -> list[dict]:
     return out
 
 
+def _wrapper_gap(state: str) -> bool:
+    """True when a wrapper state is not enforcement, whatever the wording.
+
+    Two vocabularies live in this line: the kernel record's older
+    `not-installed` / `wrap-failed:` prefixes and the newer
+    `detect-only (...)` form. Both read as a gap; only an `enforced` /
+    `via-audit-hook` line is the wrappers actually doing their job (§10.1b).
+    """
+    return not state.startswith(("enforced", "via-audit-hook"))
+
+
+def baseline_checks() -> list[dict]:
+    """The kernel's pinned data stack, checked before any work starts (§10.1a).
+
+    Runs the same isolated preflight `dda run` uses, so the gap shows here
+    instead of at kernel launch. A missing package is a fail, never a
+    warning: the kernel refuses to start without it.
+    """
+    from . import kernel
+    try:
+        rep = kernel.baseline_report()
+        pins = kernel.baseline_lock()
+    except DdaError as exc:
+        return [_check("fail", "kernel-baseline", str(exc))]
+    out = []
+    for pkg in kernel.BASELINE:
+        want = pins[kernel.dist_name(pkg)]
+        have = rep["versions"].get(pkg)
+        if have is None:
+            out.append(_check("fail", f"baseline:{pkg}", f"missing (pinned {want})"))
+        else:
+            out.append(_check("pass", f"baseline:{pkg}",
+                              have if have == want else f"{have} (pinned {want})"))
+    for lib, state in sorted(rep["wrappers"].items()):
+        state = str(state)
+        # A wrapper gap is a warning, not a failure: §10.1b accepts detect-only,
+        # and `do_run` starts anyway and discloses it in the footer. Only a
+        # missing package refuses the kernel, so only that may fail the section.
+        out.append(_check("warn" if _wrapper_gap(state) else "pass", f"baseline-wrap:{lib}", state[:200]))
+    if rep["missing"]:
+        out.append(_check("fail", "kernel-baseline-install",
+                          f"{len(rep['missing'])} of {len(kernel.BASELINE)} missing; install the pinned "
+                          f"set with `dda baseline install --yes \"<their words>\"`"))
+    return out
+
+
 def run(wd: Workdir | None = None) -> dict:
     """Run every section. Returns {ok, sections: {name: [checks]}}.
 
     There is no `keys` section and no downgrade flag: approvals carry no key
     material, so nothing an agent could borrow can downgrade them (§4.5).
+
+    `warn` is a reported gap that does not stop the work: a baseline wrapper
+    that is detect-only still lets the kernel start and disclose it in the
+    footer (§10.1b), so it must not read as the same thing as a missing
+    package, which refuses the kernel.
     """
     sections = {
         "interpreter": interpreter_checks(),
+        "kernel-baseline": baseline_checks(),
         "hooks": hook_entry_checks(),
     }
     if wd is not None:
         sections["workdir"] = workdir_checks(wd)
-    fails = [c for checks in sections.values() for c in checks if c["status"] == "fail"]
+    checks = [c for cs in sections.values() for c in cs]
+    fails = [c for c in checks if c["status"] == "fail"]
     return {"ok": not fails,
             "failures": [c["name"] for c in fails],
+            "warnings": [c["name"] for c in checks if c["status"] == "warn"],
             "sections": sections}
 
 
-__all__ = ["run", "workdir_checks", "hook_entry_checks", "interpreter_checks", "BLOCKING_HOOKS"]
+__all__ = ["run", "workdir_checks", "hook_entry_checks", "interpreter_checks", "baseline_checks", "BLOCKING_HOOKS"]

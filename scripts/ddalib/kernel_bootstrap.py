@@ -52,6 +52,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import cast
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 # Baseline stubs for tests/harness reach the child ONLY through the frozen
@@ -970,6 +971,34 @@ def _wrap_library(lib: str, wrapper, ctx) -> str:
         return f"detect-only (wrap failed: {exc})"
 
 
+class _CheckCtx:
+    """Just enough Ctx to dry-run the wrappers with no workdir (§10.1a check).
+
+    `apply_wrappers` reads these attributes only from closures that fire on a
+    real read; the wrap step itself just patches module attributes, so a wrap
+    that raises here raises in a real kernel too — which is exactly the
+    `detect-only (wrap failed: ...)` state `dda doctor` reports.
+    """
+
+    roots: dict = {}
+    aliases: list = []
+    allowed_dirs: list = []
+    snapshots = ""
+    overlay: dict = {}
+
+    def recheck(self) -> bool:
+        return False
+
+    def log(self, *a, **k) -> None:
+        pass
+
+    def aliases_of(self, path) -> list:
+        return []
+
+    def is_snapshot(self, path) -> bool:
+        return False
+
+
 def apply_wrappers(ctx: Ctx) -> dict[str, str]:
     """Wrap every installed native data library; unwrappable ones are detect-only (§10.1b)."""
     out = {lib: _wrap_library(lib, wrapper, ctx)
@@ -1169,7 +1198,12 @@ def main(argv: list[str]) -> int:
             sys.path.insert(0, stub_dir)
         from ddalib import kernel as _k
         versions, missing = _k.baseline_versions()
-        print(json.dumps({"ok": not missing, "versions": versions, "missing": missing}))
+        # Wrap state rides along so `dda doctor` sees it before a run, not
+        # only in the kernel record after one. Skipped when the stack is
+        # incomplete: a missing package is the finding, not its wrappers.
+        wrappers = {} if missing else apply_wrappers(cast("Ctx", _CheckCtx()))
+        print(json.dumps({"ok": not missing, "versions": versions, "missing": missing,
+                          "wrappers": wrappers}))
         return 0 if not missing else 7
     if not argv:
         print("usage: python -I -P <scripts>/ddalib/kernel_bootstrap.py <script> [args...]", file=sys.stderr)

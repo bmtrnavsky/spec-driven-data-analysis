@@ -454,13 +454,23 @@ def cmd_doctor(args) -> int:
     for section, checks in rep["sections"].items():
         print(f"[{section}]")
         for c in checks:
-            mark = {"pass": "ok", "fail": "FAIL", "skip": "skip"}[c["status"]]
+            mark = {"pass": "ok", "fail": "FAIL", "warn": "warn", "skip": "skip"}[c["status"]]
             print(f"  {mark} {c['name']}" + (f": {c['detail']}" if c.get("detail") else ""))
     if rep["failures"]:
         print("doctor: FAIL — " + ", ".join(rep["failures"]))
         return 1
+    if rep.get("warnings"):
+        print("doctor: ok (" + ", ".join(rep["warnings"]) + " — reported, does not block a run)")
+        return 0
     print("doctor: ok")
     return 0
+
+
+def cmd_baseline(args) -> int:
+    rc, lines = kernel.do_baseline_install(args.yes)
+    for line in lines:
+        print(line)
+    return rc
 
 
 def cmd_meta(args) -> int:
@@ -713,6 +723,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--venv", action="store_true", help="create <plugin>/.venv with uv first")
     s.add_argument("--print", action="store_true", help="print only (default)")
     s.set_defaults(func=cmd_install)
+
+    s = sub.add_parser("baseline", help="the pinned kernel data stack (§10.1a)")
+    b = s.add_subparsers(dest="baseline_cmd", required=True)
+    i = b.add_parser("install", help="install the whole pinned set after the user's yes, then verify each package")
+    i.add_argument("--yes", required=True, metavar="WORDS", help="the user's words agreeing to this install")
+    i.set_defaults(func=cmd_baseline)
 
     s = sub.add_parser("lock", help="lock the spec (git commit + ledger entry)")
     s.add_argument("workdir", nargs="?")
