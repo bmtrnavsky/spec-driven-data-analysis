@@ -31,6 +31,9 @@ authority goes in `dda deviation`, and the report prints it.
   and never applies to tools that cannot read files (G-a, G-b); `dda start
   <path>` counts as setting a workdir, not as naming a path, so a run's first
   call no longer logs an unbound hit.
+- **Re-reporting after an amendment re-stamps the glance footer** in
+  `answer.md` from the current lock instead of refusing; a full footer that
+  does not verify is still refused (0.9.10 final build report, open item 2).
 
 
 ## 0.9.9 - 2026-12-19

@@ -137,6 +137,35 @@ class TestReportLockValidity(HolesSetup):
         rc, out = self.cli("report", "--slug", "t1")
         self.assertNotEqual(rc, 0, f"report built over a stale lock: {out}")
 
+    def test_report_restamps_a_stale_short_footer(self):
+        """Re-reporting after an amendment must re-stamp answer.md's stale
+        glance footer instead of refusing (0.9.10 final report, open item 2)."""
+        from ddalib import footer
+        self.lock()
+        self.answer()
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, out)
+        answer = self.wd.analysis / "answer.md"
+        stale = footer.extract(answer.read_text(encoding="utf-8"))
+        self.assertIsNotNone(stale, "report did not stamp a glance footer into answer.md")
+        self.wd.spec_path.write_text(
+            self.wd.spec_path.read_text(encoding="utf-8").replace(
+                "## Prior exposure\nnone known", "## Prior exposure\nseen in a pilot"),
+            encoding="utf-8")
+        rc, out = self.cli("lock", "--amend", "prior exposure changed")
+        self.assertEqual(rc, 0, out)
+        current = footer.extract(footer.skeleton(self.wd, short=True))
+        self.assertNotEqual(stale.get("lock hash"), current.get("lock hash"),
+                            "the amendment left the lock hash unchanged; the footer cannot go stale")
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, f"report refused to re-run over a stale short footer: {out}")
+        self.assertEqual(footer.check(self.wd, answer.read_text(encoding="utf-8"), short=True), [],
+                         "answer.md still carries a stale footer after a successful report")
+        self.assertEqual(footer.extract(answer.read_text(encoding="utf-8")), current,
+                         "answer.md footer does not match the current lock and versions")
+        self.assertEqual(footer.check(self.wd, (self.wd.root / "reports" / "t1.md").read_text(
+            encoding="utf-8")), [], "rebuilt report footer does not verify")
+
     def test_report_refuses_forged_footer(self):
         self.lock()
         rc, sk = self.cli("footer")

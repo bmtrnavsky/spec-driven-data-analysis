@@ -321,10 +321,11 @@ def cmd_report(args) -> int:
         problems = footer.check(wd, text)
         if problems:
             raise DdaError("report: footer does not verify: " + "; ".join(problems[:5]))
-    elif not footer.check(wd, text, short=True):
-        # answer.md carries the stamped glance (short) footer — or a valid
-        # full one: strip it and rebuild from a fresh full skeleton so
-        # re-running `report` is idempotent.
+    elif footer.is_short_footer(text) or not footer.check(wd, text, short=True):
+        # answer.md carries the stamped glance (short) footer — current, or
+        # stale after an amendment — or a valid full one: strip it and rebuild
+        # from a fresh full skeleton so re-running `report` is idempotent. A
+        # stale glance stamp is our own, so it is re-stamped, never refused.
         base = footer.remove_footer(text).rstrip()
         sk = footer.skeleton(wd)
         if not sk:
@@ -334,24 +335,30 @@ def cmd_report(args) -> int:
         if problems:
             raise DdaError("report: footer does not verify: " + "; ".join(problems[:5]))
     else:
-        # A provenance section exists but does not verify even as a glance
+        # A full provenance section that does not verify even as a glance
         # footer: forged or tampered — never silently launder it into a
         # fresh valid report.
         problems = footer.check(wd, text)
         raise DdaError("report: footer does not verify: "
                        + "; ".join((problems or ["footer values do not recompute"])[:5]))
-    # Stamp the glance (short) footer back into answer.md so the G8 default
+    # Keep the glance (short) footer on answer.md current: the G8 default
     # scope — which requires a verifiable footer on answer.md whenever it
-    # exists — keeps passing the documented lock → answer → report workflow.
+    # exists — must see the current lock, never a stamp left from before an
+    # amendment.
     try:
         stamped = read_text_lf(body)
     except DdaError:
         stamped = ""
-    if stamped and footer.extract(stamped) is None:
+    if stamped and (footer.extract(stamped) is None or footer.is_short_footer(stamped)):
         short_sk = footer.skeleton(wd, short=True)
         if short_sk:
-            candidate = stamped.rstrip() + "\n\n" + short_sk
-            if not footer.check(wd, candidate, short=True):
+            base = footer.remove_footer(stamped).rstrip()
+            candidate = (base + "\n\n" + short_sk) if base else short_sk
+            problems = footer.check(wd, candidate, short=True)
+            if problems:
+                raise DdaError("report: cannot stamp a current glance footer on answer.md: "
+                               + "; ".join(problems[:5]))
+            if candidate != stamped:
                 body.write_text(candidate, encoding="utf-8")
     out = repdir / (slug + ".md")
     text = _with_deviations(wd, text)
