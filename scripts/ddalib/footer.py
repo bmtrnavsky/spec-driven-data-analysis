@@ -431,4 +431,14 @@ def is_short_target(path: Path | str) -> bool:
     return str(path).replace("\\", "/").lower().endswith("/.analysis/answer.md")
 
 
-__all__ = ["check", "extract", "remove_footer", "skeleton", "expected", "is_short_target", "FULL_FIELDS", "SHORT_FIELDS"]
+def is_short_footer(text: str) -> bool:
+    """True when the Provenance section carries only glance fields, i.e. it is
+    a stamp `dda report` (or `dda footer --short`) wrote, not an author's full
+    footer. A stale stamp is re-stamped from evidence; a full one that fails
+    `check` is still refused as forged."""
+    fields = extract(text) or {}
+    return bool(fields) and set(fields) <= set(SHORT_FIELDS)
+
+
+__all__ = ["check", "extract", "remove_footer", "skeleton", "expected", "is_short_footer",
+           "is_short_target", "FULL_FIELDS", "SHORT_FIELDS"]
