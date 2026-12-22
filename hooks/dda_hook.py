@@ -27,7 +27,7 @@ import sys
 
 BLOCKING = frozenset({"lockguard", "evidenceguard", "rawguard", "defguard", "footercheck"})
 SIDE_EFFECT = frozenset({"runlog", "driftnudge"})
-_SESSION_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
+_SESSION_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 
 
 def _dda_home():
@@ -93,12 +93,26 @@ def main():
             _block("dda hook error: payload has no usable session_id while a dda workdir is active; run `dda doctor`")
         _emit({})
 
-    bfile = os.path.join(_dda_home(), "sessions", sid + ".json")
+    sessions_dir = os.path.realpath(os.path.join(_dda_home(), "sessions"))
+    bfile = os.path.realpath(os.path.join(sessions_dir, sid + ".json"))
+    try:
+        if os.path.commonpath([sessions_dir, bfile]) != sessions_dir or bfile == sessions_dir:
+            raise ValueError("escapes sessions dir")
+    except ValueError:
+        if (blocking or hook not in SIDE_EFFECT) and _any_active():
+            _block("dda hook error: session binding path escapes sessions dir; run `dda doctor`")
+        _emit({})
     parent = None
     if not os.path.exists(bfile):
         # Subagents inherit a bound parent's binding when the payload names the parent (§6.0).
         parent = _parent_id(payload)
-        pfile = os.path.join(_dda_home(), "sessions", parent + ".json") if parent else None
+        pfile = os.path.realpath(os.path.join(sessions_dir, parent + ".json")) if parent else None
+        if pfile:
+            try:
+                if os.path.commonpath([sessions_dir, pfile]) != sessions_dir or pfile == sessions_dir:
+                    pfile = None
+            except ValueError:
+                pfile = None
         if pfile and os.path.exists(pfile):
             bfile = pfile
         else:

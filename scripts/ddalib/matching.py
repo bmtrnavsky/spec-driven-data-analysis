@@ -59,8 +59,8 @@ def canon(p: str, cwd: str | None = None) -> str | None:
             return None
         p = base.rstrip("/") + "/" + p
     try:
-        p = os.path.normpath(p).replace("\\", "/")
-    except ValueError:
+        p = os.path.realpath(p).replace("\\", "/")
+    except (ValueError, OSError):
         return None
     return p.lower().rstrip("/") or "/"
 

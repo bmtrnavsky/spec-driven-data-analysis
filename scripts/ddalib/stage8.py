@@ -703,7 +703,14 @@ def run_eval_checks(wd: Workdir, matched: list[dict]) -> list[dict]:
             results.append({"case": m["case"], "status": "fail",
                             "note": f"check path {check['file']!r} escapes outputs//derived/ — refused"})
             continue
-        target = wd.root / rel
+        allowed_root = (wd.root / first).resolve()
+        try:
+            target = (wd.root / rel).resolve()
+            target.relative_to(allowed_root)
+        except (OSError, ValueError):
+            results.append({"case": m["case"], "status": "fail",
+                            "note": f"check path {check['file']!r} resolves outside {first}/ — refused"})
+            continue
         if not target.is_file():
             results.append({"case": m["case"], "status": "fail",
                             "note": f"check file {check['file']!r} is missing"})

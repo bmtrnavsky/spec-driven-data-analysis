@@ -364,6 +364,23 @@ class TestG2(P8Setup):
         self.assertNotEqual(rc, 0, f"G2 passed glance with PII: {out}")
         self.assertIn("rung", out.lower())
 
+    def test_eval_check_refuses_symlink_escape(self):
+        from ddalib import stage8
+        outputs = self.wd.root / "outputs"
+        outputs.mkdir(parents=True, exist_ok=True)
+        outside = self.tmp / "outside.txt"
+        outside.write_text("secret", encoding="utf-8")
+        link = outputs / "escape.txt"
+        try:
+            os.symlink(outside, link)
+        except OSError:
+            self.skipTest("symlinks are not permitted for this account")
+        sha = stage8.sha256_file(outside)
+        res = stage8.run_eval_checks(self.wd, [{"case": "c1", "check": {"file": "outputs/escape.txt", "sha256": sha}}])
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["status"], "fail")
+        self.assertIn("resolves outside", res[0]["note"])
+
 
 if __name__ == "__main__":
     unittest.main()

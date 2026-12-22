@@ -31,6 +31,9 @@ IMPLEMENTED: dict[str, Any] = _implemented()
 _DDA_NAMES = frozenset({"dda", "dda.cmd", "dda.bat", "dda.exe"})
 _PYTHON_RE = re.compile(r"^(python(3(\.\d+)?)?|py)(\.exe)?$")
 _SHELL_META_RE = re.compile(r"[;&|`<>\n\r]|\$\(")
+# Explicit allowlist of no-argument Python flags accepted before the script or `-m`.
+# Any other flag (especially -c, -W, -X, which take arguments) must fail closed.
+_SAFE_PY_FLAGS = frozenset({"-u", "-E", "-I", "-P", "-S", "-B", "-O"})
 
 
 def is_clean_dda_invocation(tool_name: str, tool_input: dict | None) -> bool:
@@ -58,17 +61,18 @@ def is_clean_dda_invocation(tool_name: str, tool_input: dict | None) -> bool:
         # as matching._dda_next_words (keep in sync).
         rest = None
         for k in range(1, len(tokens)):
-            bk = base(tokens[k])
-            if bk == "dda.py" or (bk == "cli.py" and "dda" in tokens[k].lower()):
+            tok = tokens[k]
+            bk = base(tok)
+            if bk == "dda.py" or (bk == "cli.py" and "dda" in tok.lower()):
                 rest = tokens[k + 1:]
                 break
-            if tokens[k].strip("\"'").lower() == "-m" and k + 1 < len(tokens):
+            if tok.strip("\"'").lower() == "-m" and k + 1 < len(tokens):
                 if tokens[k + 1].strip("\"'").lower() in ("dda", "ddalib", "ddalib.cli"):
                     rest = tokens[k + 2:]
                 break
-            if tokens[k].startswith("-"):
+            if tok in _SAFE_PY_FLAGS:
                 continue
-            break
+            return False
         if rest is None:
             return False
     else:

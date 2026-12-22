@@ -561,6 +561,17 @@ def install_audit_hook(ctx: Ctx):
             ctx.log("spawn", [], detail=detail, refused=True)
             raise KernelRefusal(f"dda kernel: subprocess spawn ({event}) is refused "
                                 f"(contained kernel: no child processes)")
+        elif event in ("os.symlink", "os.link") and _HOOK_STATE["contained"]:
+            # Links can alias raw data, snapshots, or .analysis/ under a benign
+            # path; refuse link creation unconditionally inside the contained kernel.
+            try:
+                detail = ", ".join(str(a)[:150] for a in args[:2])[:300] if args else event
+            except Exception:
+                detail = event
+            ctx.log("os-refused", [], path=detail, op=event,
+                    reason="link creation is refused in the contained kernel")
+            raise KernelRefusal(f"dda kernel: {event} is refused "
+                                f"(contained kernel: no symlinks or hard links)")
         elif event in _OS_MUTATE_EVENTS and _HOOK_STATE["contained"]:
             # `os.remove/unlink/rmdir/mkdir/rename/replace/link/symlink/
             # truncate` bypass `open` entirely (as does everything built on

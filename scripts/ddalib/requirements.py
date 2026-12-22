@@ -64,7 +64,7 @@ _TABLE[("G3", "PUBLISH")] = [(("plan", "spec", "amendment"), _always)]
 _TABLE[("G4", "EXPLORE")] = [(("plan", "config"), _always)]
 _TABLE[("G4", "DECIDE")] = [(("plan", "config"), _always)]
 _TABLE[("G4", "PUBLISH")] = [(("plan", "config"), _always)]
-_TABLE[("G8", "PUBLISH")] = [(("signoff"), _always)]
+_TABLE[("G8", "PUBLISH")] = [(("signoff",), _always)]
 
 
 # ---------- gate applicability (M3) ----------

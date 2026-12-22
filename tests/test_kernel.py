@@ -540,6 +540,58 @@ class TestKernelRun(Base):
             kernel.do_run(self.wd, "v1", str(sp), [], session="s-spawn", seed=1)
         self.assertIn("refused", str(cm.exception))
 
+    def test_run_refuses_symlink_and_link(self):
+        # Contained kernel must refuse os.symlink and os.link unconditionally,
+        # even when both source and destination are benign paths in derived/.
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp_sym = self.write_variant_script(
+            "v1", "import os\n"
+                   "os.makedirs('derived', exist_ok=True)\n"
+                   "open('derived/a.txt', 'w').write('ok')\n"
+                   "os.symlink('derived/a.txt', 'derived/b_sym.txt')\n")
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_run(self.wd, "v1", str(sp_sym), [], session="s-sym", seed=1)
+        self.assertIn("refused", str(cm.exception))
+        self.assertFalse((self.wd.root / "derived" / "b_sym.txt").exists())
+
+        self.register("v2")
+        sp_lnk = self.write_variant_script(
+            "v2", "import os\n"
+                   "os.makedirs('derived', exist_ok=True)\n"
+                   "open('derived/a.txt', 'w').write('ok')\n"
+                   "os.link('derived/a.txt', 'derived/b_lnk.txt')\n")
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_run(self.wd, "v2", str(sp_lnk), [], session="s-lnk", seed=1)
+        self.assertIn("refused", str(cm.exception))
+        self.assertFalse((self.wd.root / "derived" / "b_lnk.txt").exists())
+
+    def test_run_refuses_read_through_symlink_to_analysis(self):
+        # A pre-existing symlink outside .analysis/ pointing inside .analysis/
+        # must resolve through canon() and be refused inside the kernel.
+        from ddalib import matching
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        derived = self.wd.root / "derived"
+        derived.mkdir(parents=True, exist_ok=True)
+        link = derived / "link_spec.md"
+        try:
+            os.symlink(self.wd.spec_path, link)
+        except OSError:
+            self.skipTest("symlinks are not permitted for this account")
+        self.assertEqual(matching.canon(str(link)), matching.canon(str(self.wd.spec_path)))
+        sp = self.write_variant_script(
+            "v1", "import os\n"
+                   "open('derived/link_spec.md', 'r', encoding='utf-8').read()\n")
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_run(self.wd, "v1", str(sp), [], session="s-symread", seed=1)
+        self.assertIn("KernelRefusal", str(cm.exception))
+        self.assertIn(".analysis is not accessible", str(cm.exception))
+
     def test_run_ignores_forged_status(self):
         # User code runs in the same process as the bootstrap and inherits
         # the IPC env vars, so it CAN rewrite status.json. The record must

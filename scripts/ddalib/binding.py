@@ -18,7 +18,7 @@ from pathlib import Path
 
 from .layout import DdaError, Workdir, dda_home, load_config
 
-SESSION_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
+SESSION_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
 
 
 def _now() -> str:
@@ -58,7 +58,15 @@ def sessions_dir() -> Path:
 def session_file(session_id: str) -> Path:
     if not SESSION_RE.match(session_id or ""):
         raise DdaError(f"invalid session id {session_id!r}")
-    return sessions_dir() / f"{session_id}.json"
+    base = sessions_dir().resolve()
+    target = (base / f"{session_id}.json").resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise DdaError(f"invalid session id {session_id!r}: escapes sessions dir") from exc
+    if target == base:
+        raise DdaError(f"invalid session id {session_id!r}: escapes sessions dir")
+    return target
 
 
 def registry_path() -> Path:

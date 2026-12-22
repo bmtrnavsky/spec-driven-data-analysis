@@ -53,7 +53,18 @@ def unbound_log() -> Path:
 
 
 def heartbeat_log(session_id: str) -> Path:
-    return dda_home() / "heartbeat" / f"{session_id}.log"
+    from .binding import SESSION_RE
+    if not isinstance(session_id, str) or not SESSION_RE.match(session_id):
+        raise DdaError(f"invalid session id {session_id!r}")
+    base = (dda_home() / "heartbeat").resolve()
+    target = (base / f"{session_id}.log").resolve()
+    try:
+        target.relative_to(base)
+    except ValueError as exc:
+        raise DdaError(f"invalid session id {session_id!r}: escapes heartbeat dir") from exc
+    if target == base:
+        raise DdaError(f"invalid session id {session_id!r}: escapes heartbeat dir")
+    return target
 
 
 def workdir_chains(wd: Workdir) -> list[Path]:
