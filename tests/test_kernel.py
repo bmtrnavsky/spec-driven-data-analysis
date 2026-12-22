@@ -443,9 +443,35 @@ class TestKernelRun(Base):
         self.assertTrue(rec.get("ipc"))
         self.assertTrue(rec.get("policy_hash"))
         self.assertEqual(list((self.wd.analysis / "runs").glob(".kernel-*.json")), [])
+        # The normal wrapped path is unchanged: every stub library wraps, so
+        # the record claims enforcement and names no unenforced path.
+        self.assertEqual(rec["network_policy"], "audit+wrapper-enforced", rec["wrappers"])
+        self.assertTrue(rec["wrappers"]["pyarrow"].startswith("enforced"), rec["wrappers"])
         # The kernel wrote derived output; the raw root is untouched.
         self.assertTrue((self.wd.root / "derived" / "out.csv").is_file())
         self.assertEqual((self.raw / "orders.csv").read_text(encoding="utf-8"), ORDERS)
+
+    def test_failed_pyarrow_wrap_degrades_to_detect_only(self):
+        # pyarrow imports (so the startup check passes) but wrapping raises:
+        # the record must name the unenforced gap plainly, never a bare
+        # `wrap-failed` line a reader has to interpret.
+        d = self.stub_baseline()
+        (d / "pyarrow.py").write_text(
+            "def __getattr__(name):\n"
+            "    raise RuntimeError('broken pyarrow in this test')\n",
+            encoding="utf-8")
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-wrapfail", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        state = rec["wrappers"]["pyarrow"]
+        self.assertTrue(state.startswith("detect-only"), state)
+        self.assertIn("broken pyarrow in this test", state)
+        self.assertNotIn("wrap-failed", state)
+        self.assertTrue(rec["network_policy"].startswith("detect-only"), rec["network_policy"])
+        self.assertIn("pyarrow", rec["network_policy"])
 
     def test_kernel_refuses_raw_write_and_strange_host(self):
         self.lock()

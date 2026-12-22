@@ -31,7 +31,7 @@ Launched only by `dda run` (`python -I -P <scripts>/ddalib/kernel_bootstrap.py
    is present at hook-install time (`dda run` sets it for every kernel);
    plain `open`/`socket` refusals are unconditional;
 3. applies the native lockdown + reader wrappers for duckdb, polars and
-   pyarrow (each recorded as enforced / not-installed / wrap-failed);
+   pyarrow (each recorded as enforced, or detect-only with the reason);
 4. seeds randomness and installs the row-cap / PII-masking display formatter.
 
 `--self-test` exercises the audit hook and the wrappers against synthetic
@@ -952,38 +952,34 @@ def _wrap_pyarrow_fs(mod, ctx: Ctx) -> int:
     return wrapped
 
 
+def _wrap_library(lib: str, wrapper, ctx) -> str:
+    """Wrap one library; a wrap that fails degrades, it never escapes.
+
+    A failed wrap and an absent package are the same audit gap to the
+    reader, so both record `detect-only` with the reason kept: an
+    unlogged native path must read as a gap, never as an error line
+    nobody classifies (§10.1b).
+    """
+    try:
+        mod = __import__(lib)
+    except ImportError:
+        return "detect-only (not installed)"
+    try:
+        return wrapper(mod, ctx)
+    except Exception as exc:
+        return f"detect-only (wrap failed: {exc})"
+
+
 def apply_wrappers(ctx: Ctx) -> dict[str, str]:
-    """Wrap every installed native data library; absent ones are detect-only (§10.1b)."""
-    out: dict[str, str] = {}
-    try:
-        import duckdb as _dd
-        try:
-            out["duckdb"] = wrap_duckdb(_dd, ctx)
-        except Exception as exc:
-            out["duckdb"] = f"wrap-failed: {exc}"
-    except ImportError:
-        out["duckdb"] = "not-installed (detect-only: native duckdb I/O unenforced)"
-    try:
-        import polars as _pl
-        try:
-            out["polars"] = wrap_polars(_pl, ctx)
-        except Exception as exc:
-            out["polars"] = f"wrap-failed: {exc}"
-    except ImportError:
-        out["polars"] = "not-installed (detect-only: native polars I/O unenforced)"
-    try:
-        import pyarrow as _pa
-        try:
-            out["pyarrow"] = wrap_pyarrow(_pa, ctx)
-        except Exception as exc:
-            out["pyarrow"] = f"wrap-failed: {exc}"
-    except ImportError:
-        out["pyarrow"] = "not-installed (detect-only: native pyarrow I/O unenforced)"
+    """Wrap every installed native data library; unwrappable ones are detect-only (§10.1b)."""
+    out = {lib: _wrap_library(lib, wrapper, ctx)
+           for lib, wrapper in (("duckdb", wrap_duckdb), ("polars", wrap_polars),
+                                ("pyarrow", wrap_pyarrow))}
     try:
         import pandas  # noqa: F401
         out["pandas"] = "via-audit-hook + pyarrow wrappers (pandas readers route through python open or pyarrow)"
     except ImportError:
-        out["pandas"] = "not-installed (detect-only)"
+        out["pandas"] = "detect-only (not installed)"
     return out
 
 
@@ -1075,7 +1071,7 @@ def boot_ipc() -> tuple[PolicyCtx, dict]:
     status["wrappers"] = apply_wrappers(ctx)
     status["snapshot_overlay"] = install_open_redirect(ctx)
     unenforced = [lib for lib, st in status["wrappers"].items()
-                  if st.startswith(("not-installed", "wrap-failed"))]
+                  if st.startswith("detect-only")]
     status["network_policy"] = ("detect-only (unenforced native path: " + ", ".join(unenforced) + ")"
                                 if unenforced else "audit+wrapper-enforced")
     seed = int(policy.get("seed") or 0)
@@ -1122,7 +1118,7 @@ def boot() -> tuple[Ctx, dict]:
     status["wrappers"] = apply_wrappers(ctx)
     status["snapshot_overlay"] = install_open_redirect(ctx)
     unenforced = [lib for lib, st in status["wrappers"].items()
-                  if st.startswith(("not-installed", "wrap-failed"))]
+                  if st.startswith("detect-only")]
     status["network_policy"] = ("detect-only (unenforced native path: " + ", ".join(unenforced) + ")"
                                 if unenforced else "audit+wrapper-enforced")
     seed = int(os.environ.get("DDA_SEED") or 0)
@@ -1481,6 +1477,22 @@ def self_test() -> int:
     n_ev = len(events)
     FakeFS.S3FileSystem()
     checks["pyarrow-fs-logged"] = any(e["event"] == "pyarrow-fs" for e in events[n_ev:]) and n_fs >= 2
+    # A wrap that raises must degrade to detect-only with the reason, never
+    # escape as a state nobody classifies: an unenforced path the record
+    # cannot name is an audit gap the reader cannot see (§10.1b).
+    import types as _types
+    sys.modules["dda_unwrappable"] = _types.ModuleType("dda_unwrappable")
+
+    def _boom(mod, ctx):
+        raise RuntimeError("wrapper blew up for the self-test")
+
+    st_bad = _wrap_library("dda_unwrappable", _boom, ctx)
+    del sys.modules["dda_unwrappable"]
+    st_absent = _wrap_library("dda_no_such_library", wrap_pyarrow, ctx)
+    checks["wrap-failure-degrades-detect-only"] = (
+        st_bad.startswith("detect-only") and "wrap failed: wrapper blew up" in st_bad)
+    checks["absent-library-degrades-detect-only"] = (
+        st_absent.startswith("detect-only") and "not installed" in st_absent)
 
     results = {"checks": checks, "events": len(events)}
     print(json.dumps(results, indent=2, sort_keys=True))

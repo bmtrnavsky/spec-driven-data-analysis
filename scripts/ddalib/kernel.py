@@ -630,7 +630,7 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     if status_trusted and isinstance(status.get("wrappers"), dict):
         for lib, state in status["wrappers"].items():
             s = str(state)
-            if s.startswith(("not-installed", "wrap-failed")):
+            if s.startswith("detect-only"):
                 unenforced.append(f"{lib}: {s[:120]}")
     if unenforced:
         net = "detect-only (unenforced native path: " + ", ".join(sorted(unenforced)) + ")"
