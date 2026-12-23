@@ -52,8 +52,8 @@ class FileLock:
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(self.path, "a+b")
         deadline = time.monotonic() + self.timeout
+        fh = open(self.path, "a+b")
         while True:
             try:
                 if os.name == "nt":
@@ -61,34 +61,64 @@ class FileLock:
                     msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
                 else:
                     fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.fh = fh
-                return self
             except OSError:
                 if time.monotonic() >= deadline:
                     fh.close()
                     raise ChainBusy(f"evidence log busy: {self.path}") from None
                 time.sleep(0.002 + random.random() * 0.008)
+                continue
+            if os.name != "nt":
+                # The previous holder unlinks the sidecar while still holding it,
+                # so a waiter can acquire the lock on the unlinked inode. Confirm
+                # the opened file is still the file at that path, or open again.
+                try:
+                    at_path = os.stat(self.path)
+                    held = os.fstat(fh.fileno())
+                    same = (at_path.st_dev, at_path.st_ino) == (held.st_dev, held.st_ino)
+                except OSError:
+                    same = False
+                if not same:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    fh.close()
+                    if time.monotonic() >= deadline:
+                        raise ChainBusy(f"evidence log busy: {self.path}") from None
+                    time.sleep(0.002 + random.random() * 0.008)
+                    fh = open(self.path, "a+b")
+                    continue
+            self.fh = fh
+            return self
 
     def __exit__(self, *exc):
         fh, self.fh = self.fh, None
         if fh is None:
             return False
-        try:
-            if os.name == "nt":
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        finally:
-            fh.close()
         # The sidecar is an empty lock marker, not evidence: remove it so
         # dda's own files never trip `gitcheck` (a `<name>.jsonl.lock`
-        # sidecar would otherwise match the `.jsonl` data format). Best
-        # effort — another waiter holding its own fd is unaffected.
-        try:
-            os.unlink(self.path)
-        except OSError:
-            pass
+        # sidecar would otherwise match the `.jsonl` data format). On POSIX
+        # unlink while the lock is still held; waiters verify the inode after
+        # acquiring and reopen the path if it was replaced.
+        if os.name == "nt":
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                fh.close()
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+        else:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                fh.close()
         return False
 
 
