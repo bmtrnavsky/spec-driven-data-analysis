@@ -55,3 +55,35 @@ jobs:
         env:
           DDA_TEST_JOBS: "2"
         run: python scripts/test.py fast
+
+  redteam:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.14"]
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Configure git identity
+        shell: bash
+        run: |
+          git config --global user.name "dda-ci"
+          git config --global user.email "dda-ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Run red-team harness
+        shell: bash
+        run: python redteam/run.py
