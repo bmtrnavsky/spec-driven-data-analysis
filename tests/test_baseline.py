@@ -319,7 +319,7 @@ class BaselineTests(unittest.TestCase):
         sentinel.write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n", encoding="utf-8")
         kernel.baseline_install_argv = lambda: [sys.executable, str(sentinel)]
 
-        with kernel.kernel_active_lock():
+        with kernel.kernel_run_slot("live-run"):
             with self.assertRaises(DdaError) as cm:
                 kernel.do_baseline_install("go ahead")
         self.assertIn("active", str(cm.exception).lower())
@@ -434,13 +434,8 @@ class BaselineTests(unittest.TestCase):
         probe.write_text(
             "import sys\n"
             f"sys.path.insert(0, {str(REPO / 'scripts')!r})\n"
-            "from ddalib import chain, kernel\n"
-            f"marker = {str(marker)!r}\n"
-            "try:\n"
-            "    with kernel.kernel_active_lock():\n"
-            "        open(marker, 'w').write('free')\n"
-            "except chain.ChainBusy:\n"
-            "    open(marker, 'w').write('busy')\n",
+            "from ddalib import kernel\n"
+            f"open({str(marker)!r}, 'w').write('busy' if kernel.kernel_install_in_progress() else 'free')\n",
             encoding="utf-8")
         kernel.baseline_install_argv = lambda: [sys.executable, str(probe)]
         rc, lines = kernel.do_baseline_install("go ahead")
@@ -454,11 +449,7 @@ class BaselineTests(unittest.TestCase):
         seen = []
 
         def probe():
-            try:
-                with kernel.kernel_active_lock():
-                    seen.append("free")
-            except chain.ChainBusy:
-                seen.append("busy")
+            seen.append("busy" if kernel.kernel_install_in_progress() else "free")
             return {"versions": {p: pins[kernel.dist_name(p)] for p in kernel.BASELINE},
                     "missing": [], "wrappers": {}}
 

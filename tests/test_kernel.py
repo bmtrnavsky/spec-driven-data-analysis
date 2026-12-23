@@ -294,16 +294,17 @@ class TestKernelRun(Base):
             kernel.do_run(self.wd, "v1", str(self.wd.analysis / "variants" / "v1.py"), [], seed=1)
         self.assertIn("does not start", str(cm.exception))
 
-    def test_run_refused_while_kernel_active_lock_held(self):
+    def test_run_allowed_while_another_run_lock_held(self):
+        # Spec §10.1a (defect C): runs are concurrent; only baseline install
+        # refuses while a run is active. Replaces the old single-run refusal.
         self.stub_baseline()
         self.lock()
         self.profile()
         self.register("v1")
         sp = self.write_variant_script("v1")
-        with kernel.kernel_active_lock():
-            with self.assertRaises(DdaError) as cm:
-                kernel.do_run(self.wd, "v1", str(sp), [], session="s-busy", seed=1)
-        self.assertIn("active", str(cm.exception).lower())
+        with kernel.kernel_run_slot("other-run"):
+            rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-ok", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec.get("stderr_tail"))
 
     def test_run_ignores_poisoned_pythonpath(self):
         # Isolation: a swapped `ddalib` on PYTHONPATH must not become the
