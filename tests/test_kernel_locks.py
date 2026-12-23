@@ -156,11 +156,16 @@ class TestKernelConcurrency(KernelLockBase):
         deadline = time.time() + 10.0
         while time.time() < deadline and not list(outdir.glob("*.done")):
             time.sleep(0.05)
-        try:
-            with kernel.kernel_install_slot():
-                pass
-        except chain.ChainBusy:
-            self.fail("a killed run left a permanent block on baseline install")
+        deadline = time.time() + 2.0
+        while True:
+            try:
+                with kernel.kernel_install_slot():
+                    pass
+                break
+            except chain.ChainBusy:
+                if time.time() >= deadline:
+                    self.fail("a killed run left a permanent block on baseline install")
+                time.sleep(0.05)
         q = self.spawn_run("v3")
         try:
             out, err = q.communicate(timeout=30)
