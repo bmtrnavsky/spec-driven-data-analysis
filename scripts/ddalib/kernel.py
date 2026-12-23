@@ -47,6 +47,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import chain, ledger, lockstate
@@ -168,13 +169,85 @@ def reference_kernel_record(wd: Workdir) -> dict | None:
     return rec if isinstance(rec, dict) else None
 
 
-def kernel_active_lock() -> "chain.FileLock":
-    """Exclusive lock held for the life of a kernel run (§10.1a).
+KERNEL_GATE_TIMEOUT_S = 2.0
 
-    A machine-wide marker, not a ledger record: the OS releases it when the
-    process dies, so a crashed run can never deadlock `baseline install`.
+
+def _kernel_runs_dir() -> Path:
+    return dda_home() / "kernel-runs"
+
+
+def kernel_gate_lock() -> "chain.FileLock":
+    return chain.FileLock(dda_home() / "kernel-gate.lock", timeout=KERNEL_GATE_TIMEOUT_S)
+
+
+def kernel_install_lock() -> "chain.FileLock":
+    return chain.FileLock(dda_home() / "kernel-install.lock", timeout=0)
+
+
+def kernel_run_lock(run_id: str) -> "chain.FileLock":
+    return chain.FileLock(_kernel_runs_dir() / f"{run_id}.lock", timeout=0)
+
+
+def _kernel_runs_active() -> list[Path]:
+    """Per-run lock files still held by a live process; stale files are removed."""
+    d = _kernel_runs_dir()
+    if not d.is_dir():
+        return []
+    active: list[Path] = []
+    for p in sorted(d.glob("*.lock")):
+        try:
+            with chain.FileLock(p, timeout=0):
+                pass
+        except chain.ChainBusy:
+            active.append(p)
+    return active
+
+
+def kernel_install_in_progress() -> bool:
+    """True while a baseline install holds the install lock."""
+    try:
+        with kernel_install_lock():
+            return False
+    except chain.ChainBusy:
+        return True
+
+
+@contextmanager
+def kernel_run_slot(run_id: str):
+    """Hold one per-run lock for the life of a kernel run (§10.1a).
+
+    A short gate decides registration against an active install; after that the
+    run holds only its own lock, so other runs can start. The OS releases the
+    lock when the process dies; a stale file is ignored and cleaned when probed.
     """
-    return chain.FileLock(dda_home() / "kernel-active.lock", timeout=0)
+    with kernel_gate_lock():
+        if kernel_install_in_progress():
+            raise chain.ChainBusy("baseline install in progress")
+        slot = kernel_run_lock(run_id)
+        slot.__enter__()
+    try:
+        yield slot
+    finally:
+        slot.__exit__(None, None, None)
+
+
+@contextmanager
+def kernel_install_slot():
+    """Hold the install lock for a baseline install (§10.1a).
+
+    The gate serializes transitions: no run can register while the install
+    checks for active runs and takes its lock, and no run can start during it.
+    """
+    with kernel_gate_lock():
+        lock = kernel_install_lock()
+        lock.__enter__()
+        if _kernel_runs_active():
+            lock.__exit__(None, None, None)
+            raise chain.ChainBusy("kernel run active")
+    try:
+        yield lock
+    finally:
+        lock.__exit__(None, None, None)
 
 
 # Test/harness channel for baseline stubs (lets the missing-baseline
@@ -639,9 +712,9 @@ def do_baseline_install(yes: str, wd: Workdir | None = None) -> tuple[int, list[
     """
     if not (yes or "").strip():
         raise DdaError('the install needs the user\'s yes: dda baseline install --yes "<their words>"')
-    lock = kernel_active_lock()
+    slot = kernel_install_slot()
     try:
-        lock.__enter__()
+        slot.__enter__()
     except chain.ChainBusy:
         raise DdaError("baseline install refused while a kernel run is active; "
                        "install is before a run, never during one (§10.1a)") from None
@@ -712,7 +785,7 @@ def do_baseline_install(yes: str, wd: Workdir | None = None) -> tuple[int, list[
         lines.append(f"baseline complete: {len(BASELINE)} of {len(BASELINE)} at the pinned versions")
         return 0, lines
     finally:
-        lock.__exit__(None, None, None)
+        slot.__exit__(None, None, None)
 
 
 def environment_hash(versions: dict[str, str | None], kernel_yaml: bytes | None) -> str:
@@ -965,39 +1038,39 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     # it: a forged status claiming a complete stack can never upgrade the
     # record. If the stack is incomplete the run is refused here, before
     # any user code executes.
-    versions, missing, _wrappers = _preflight_baseline(bootstrap, env, baseline_dir)
-    err = preflight_error(versions, missing)
-    if err:
-        shutil.rmtree(ipc_dir, ignore_errors=True)
-        raise DdaError(f"dda kernel does not start: baseline preflight failed: {err} (§10.1a)")
-    if missing:
-        shutil.rmtree(ipc_dir, ignore_errors=True)
-        raise DdaError(f"dda kernel does not start: missing baseline packages: "
-                       f"{', '.join(missing)} (§10.1a); install the pinned set: "
-                       f"dda baseline install --yes \"<their words>\"")
-    env_hash = environment_hash(versions, ky_text.encode("utf-8") if ky_text is not None else None)
-    t0 = time.time()
-    # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
-    # so its stdio encoding is the platform locale, not necessarily UTF-8.
     try:
-        with kernel_active_lock():
+        with kernel_run_slot(run_id):
+            versions, missing, _wrappers = _preflight_baseline(bootstrap, env, baseline_dir)
+            err = preflight_error(versions, missing)
+            if err:
+                shutil.rmtree(ipc_dir, ignore_errors=True)
+                raise DdaError(f"dda kernel does not start: baseline preflight failed: {err} (§10.1a)")
+            if missing:
+                shutil.rmtree(ipc_dir, ignore_errors=True)
+                raise DdaError(f"dda kernel does not start: missing baseline packages: "
+                               f"{', '.join(missing)} (§10.1a); install the pinned set: "
+                               f"dda baseline install --yes \"<their words>\"")
+            env_hash = environment_hash(versions, ky_text.encode("utf-8") if ky_text is not None else None)
+            t0 = time.time()
+            # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
+            # so its stdio encoding is the platform locale, not necessarily UTF-8.
             proc = subprocess.run([sys.executable, "-I", "-P", bootstrap, str(sp), *script_args],
                                   cwd=str(wd.root), env=env, capture_output=True, text=True,
                                   errors="replace")
+            dt = round(time.time() - t0, 3)
+            # The status file is child-writable: user code runs in the same
+            # process as the bootstrap and inherits the IPC env vars, so it can
+            # overwrite status.json with forged claims. The parent therefore owns
+            # the verdict: the baseline and environment hash come from the
+            # preflight above, and a status file is only *informational* when its
+            # run id matches this run. A forged, stale, or missing status can only
+            # downgrade the record to untrusted, never upgrade it.
+            status, status_trusted = _read_child_status(status_path, run_id)
+            child_events = _read_child_events(events_path)
     except chain.ChainBusy:
         shutil.rmtree(ipc_dir, ignore_errors=True)
         raise DdaError("dda kernel does not start: a kernel run is already active "
                        "(or a baseline install is in progress) (§10.1a)") from None
-    dt = round(time.time() - t0, 3)
-    # The status file is child-writable: user code runs in the same
-    # process as the bootstrap and inherits the IPC env vars, so it can
-    # overwrite status.json with forged claims. The parent therefore owns
-    # the verdict: the baseline and environment hash come from the
-    # preflight above, and a status file is only *informational* when its
-    # run id matches this run. A forged, stale, or missing status can only
-    # downgrade the record to untrusted, never upgrade it.
-    status, status_trusted = _read_child_status(status_path, run_id)
-    child_events = _read_child_events(events_path)
     try:
         shutil.rmtree(ipc_dir, ignore_errors=True)
     except OSError:
@@ -1086,7 +1159,9 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
 
 __all__ = ["BASELINE", "BASELINE_LOCK", "DIST_NAMES", "dist_name", "ENFORCED_WRAPPER_PREFIXES",
            "wrapper_gap", "wrapper_gaps", "network_policy_for", "record_network_policy",
-           "kernel_record_path", "reference_kernel_record", "kernel_active_lock", "HEADER_FIELDS",
+           "kernel_record_path", "reference_kernel_record", "kernel_gate_lock", "kernel_run_lock",
+           "kernel_install_lock", "kernel_run_slot", "kernel_install_slot", "kernel_install_in_progress",
+           "HEADER_FIELDS",
            "VARIANT_LABELS", "variant_key", "registrations", "find_registration", "frozen_hash", "run_entries",
            "locked_variant_id", "register_variant", "mark_locked", "do_meta", "do_run", "baseline_versions",
            "baseline_lock_entries", "baseline_lock", "preflight_error", "baseline_report",
