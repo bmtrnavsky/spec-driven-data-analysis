@@ -47,11 +47,14 @@ def canon(p: str, cwd: str | None = None) -> str | None:
         return None
     if not isinstance(p, str) or not p or len(p) > 1024 or "\n" in p or "\x00" in p:
         return None
-    p = norm_text(p.strip())
-    m = _MSYS_RE.match(p)
+    p = p.strip().replace("\\\\", "/").replace("\\", "/")
+    p = re.sub(r"(?i)file:/{2,3}", "", p)
+    low = p.lower()
+    m = _MSYS_RE.match(low)
     if m:
         p = f"{m.group(1)}:/" + p[3:]
-    if not (_DRIVE_RE.match(p) or p.startswith("/")):
+        low = p.lower()
+    if not (_DRIVE_RE.match(low) or p.startswith("/")):
         if not cwd:
             return None
         base = canon(cwd)
