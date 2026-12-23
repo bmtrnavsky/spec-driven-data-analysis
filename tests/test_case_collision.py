@@ -38,6 +38,8 @@ class TestCaseCollidingSources(Base):
         self.assertIn(upper.name, msg)
         self.assertIn("differ only by letter case", msg)
         self.assertFalse((self.wd.analysis / stage8.PROFILE_JSON).exists())
+        self.assertEqual(list((self.wd.root / "derived" / "snapshots").glob("sales@*")), [],
+                         "profile wrote a snapshot folder before refusing the collision")
 
     def test_verify_refuses_existing_profile_with_case_colliding_sources(self):
         self.lock()
@@ -60,6 +62,46 @@ class TestCaseCollidingSources(Base):
         pjson = self.wd.analysis / stage8.PROFILE_JSON
         doc = json.loads(pjson.read_text(encoding="utf-8"))
         files = doc["aliases"]["sales"]["files"]
+        second = dict(entry)
+        second["rel"] = "Orders.csv"
+        second["live"] = canonical_path(str(upper))
+        files[canonical_path(str(upper))] = second
+        pjson.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with self.assertRaises(DdaError) as cm:
+            stage8.do_verify(self.wd)
+        msg = str(cm.exception)
+        self.assertIn("differ only by letter case", msg)
+        self.assertIn("orders.csv", msg)
+        self.assertIn("Orders.csv", msg)
+
+    def test_verify_refuses_cross_alias_case_collision(self):
+        raw2 = self.tmp / "raw2"
+        raw2.mkdir()
+        cfg = self.wd.config_path.read_text(encoding="utf-8")
+        cfg = cfg.replace("publish_channels:",
+                          f'  returns:\n    paths: ["{raw2.as_posix()}"]\npublish_channels:', 1)
+        self.wd.config_path.write_text(cfg, encoding="utf-8")
+        self.lock()
+        prof = self.profile()
+        self.register("v1", header={"population": "all", "model": "diff"})
+        self.write_variant_script("v1")
+        kernel.mark_locked(self.wd, "v1")
+        lower = self.raw / "orders.csv"
+        upper = raw2 / "Orders.csv"
+        upper.write_bytes(lower.read_bytes())
+        names = {p.name for p in raw2.iterdir() if p.name.lower() == "orders.csv"}
+        if len(names) < 2 or not upper.is_file():
+            self.skipTest("filesystem is case-insensitive; two names are one file")
+        prec2 = prof["aliases"].get("returns")
+        self.assertIsNotNone(prec2, "second locked alias returns missing from profile")
+        sdir2 = self.wd.root / prec2["snapshot_dir"]
+        sdir2.mkdir(parents=True, exist_ok=True)
+        entry = next(iter(prof["aliases"]["sales"]["files"].values()))
+        shutil.copyfile(self.wd.root / prof["aliases"]["sales"]["snapshot_dir"] / entry["rel"],
+                        sdir2 / "Orders.csv")
+        pjson = self.wd.analysis / stage8.PROFILE_JSON
+        doc = json.loads(pjson.read_text(encoding="utf-8"))
+        files = doc["aliases"]["returns"].setdefault("files", {})
         second = dict(entry)
         second["rel"] = "Orders.csv"
         second["live"] = canonical_path(str(upper))
