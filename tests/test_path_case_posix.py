@@ -46,6 +46,20 @@ class TestSnapshotPathCase(unittest.TestCase):
         self.assertIsNotNone(guard)
         self.assertEqual(guard, guard.lower())
 
+    def test_guard_canon_resolves_links_before_lowercasing(self):
+        from ddalib.layout import canonical_key
+        raw = self.tmp / "RawData"
+        raw.mkdir()
+        Orders = raw / "Orders.csv"
+        Orders.write_text("id,amount\n1,10\n", encoding="utf-8")
+        link = self.tmp / "LinkedRaw"
+        try:
+            os.symlink(raw, link, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks are not permitted for this account")
+        got = canon(str(link / "Orders.csv"), str(self.wd.root))
+        self.assertEqual(got, canonical_key(raw / "Orders.csv"))
+
     def test_overlay_target_matches_through_mixed_case_symlink(self):
         from types import SimpleNamespace
         from ddalib import kernel_bootstrap
