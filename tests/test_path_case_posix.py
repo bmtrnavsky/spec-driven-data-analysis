@@ -65,8 +65,11 @@ class TestSnapshotPathCase(unittest.TestCase):
         # Profile stores the resolved live path; the child resolves its spelled
         # target before lowering, so both keys agree across the link.
         overlay = {canonical_key(canonical_path(Orders)): canonical_path(snap)}
-        got = kernel_bootstrap.overlay_target(SimpleNamespace(overlay=overlay), str(link / "Orders.csv"))
+        ctx = SimpleNamespace(overlay=overlay)
+        got = kernel_bootstrap.overlay_target(ctx, str(link / "Orders.csv"))
         self.assertEqual(got, canonical_path(snap))
+        got_uri = kernel_bootstrap.overlay_target(ctx, "file://" + str(link / "Orders.csv"))
+        self.assertEqual(got_uri, canonical_path(snap))
 
     def test_symlink_escape_still_refused(self):
         import hashlib

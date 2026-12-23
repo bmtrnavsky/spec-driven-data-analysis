@@ -36,6 +36,7 @@ SHORT = (
     "os.makedirs('outputs', exist_ok=True)\n"
     "open('outputs/' + rid + '.start', 'w').write('x')\n"
     "time.sleep(1.0)\n"
+    "open('outputs/' + rid + '.done', 'w').write('x')\n"
 )
 
 QUICK = (
@@ -150,7 +151,11 @@ class TestKernelConcurrency(KernelLockBase):
         self.assertTrue(self.wait_starts(1, timeout=20.0), "run never started")
         p.kill()
         p.wait()
-        time.sleep(1.2)  # let the killed run's kernel child finish its short sleep
+        # Let the killed run's kernel child finish its short sleep before cleanup.
+        outdir = self.wd.root / "outputs"
+        deadline = time.time() + 10.0
+        while time.time() < deadline and not list(outdir.glob("*.done")):
+            time.sleep(0.05)
         try:
             with kernel.kernel_install_slot():
                 pass
