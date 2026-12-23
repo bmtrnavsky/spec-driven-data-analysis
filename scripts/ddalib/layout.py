@@ -10,7 +10,7 @@ from pathlib import Path
 from . import yamlsub
 
 __all__ = [
-    "DdaError", "Workdir", "dda_home", "workdir_id", "load_config",
+    "DdaError", "Workdir", "dda_home", "workdir_id", "workdir_matches", "load_config",
     "LAYOUT_DIRS", "TEMPLATES_DIR", "ALIAS_RE", "TIERS", "RUNGS",
 ]
 
@@ -64,11 +64,46 @@ def dda_home() -> Path:
 
 
 def canonical_path(p) -> str:
+    """One spelling per folder, links resolved (so symlink, `/var` and Windows short
+    names cannot give the same folder two identities)."""
+    return os.path.normcase(os.path.realpath(str(p))).replace("\\", "/")
+
+
+def legacy_canonical_path(p) -> str:
+    """Pre-realpath spelling (abspath only) - for reading records written by older builds."""
     return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
 
 
 def workdir_id(path) -> str:
     return hashlib.sha256(canonical_path(path).encode("utf-8")).hexdigest()[:16]
+
+
+def legacy_workdir_id(path) -> str:
+    """The workdir id an abspath-only build gave this path spelling."""
+    return hashlib.sha256(legacy_canonical_path(path).encode("utf-8")).hexdigest()[:16]
+
+
+def workdir_matches(wd, wid=None, path=None, record: dict | None = None) -> bool:
+    """Does a stored record identify `wd`? An old-format workdir_id is accepted
+    when the recorded path resolves to the same folder as wd.root. A current-format
+    id for another folder stays different even if a link now points at wd."""
+    if record is not None:
+        if wid is None:
+            wid = record.get("workdir_id")
+        if path is None:
+            path = record.get("workdir") or record.get("path")
+    if wid is not None and wid == wd.id:
+        return True
+    if isinstance(path, str) and path:
+        try:
+            if canonical_path(path) != canonical_path(wd.root):
+                return False
+            if wid is None:
+                return True
+            return wid == legacy_workdir_id(path)
+        except (OSError, ValueError, TypeError):
+            return False
+    return False
 
 
 @dataclass(frozen=True)

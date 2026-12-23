@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .layout import DdaError, canonical_path, dda_home, workdir_id
+from .layout import DdaError, canonical_path, dda_home, legacy_canonical_path, workdir_id
 
 LOCK_TIMEOUT_S = 2.0
 GENESIS = "0" * 64
@@ -107,34 +107,89 @@ def now_iso() -> str:
 
 # ---------- heads mirror ----------
 
+def _chain_location(path: Path) -> tuple[str, str | None, str]:
+    """(key, workdir root or None, chain name). Splits the spelled path on
+    `/.analysis/` (or DDA_HOME) and canonicalizes only the workdir root, so a
+    link inside the workdir (for example a symlinked `.analysis/`) cannot move a
+    chain to another identity."""
+    spelled = legacy_canonical_path(path)
+    home_spelled = legacy_canonical_path(dda_home())
+    if spelled.startswith(home_spelled + "/"):
+        return "global", None, spelled[len(home_spelled) + 1:]
+    home = canonical_path(dda_home())
+    cp = canonical_path(path)
+    if cp.startswith(home + "/"):
+        return "global", None, cp[len(home) + 1:]
+    marker = "/.analysis/"
+    i = spelled.rfind(marker)
+    if i < 0:
+        raise DdaError(f"{path}: not an evidence chain location (.analysis/ or dda home)")
+    root = canonical_path(spelled[:i])
+    return workdir_id(root), root, spelled[i + 1:]
+
+
 def heads_ref(path: Path) -> tuple[str, str]:
     """(key, name) for a chain file: workdir chains are keyed by workdir id and their
     path relative to the workdir; dda-home chains are keyed `global`."""
-    cp = canonical_path(path)
-    home = canonical_path(dda_home())
-    if cp.startswith(home + "/"):
-        return "global", cp[len(home) + 1:]
-    marker = "/.analysis/"
-    i = cp.rfind(marker)
-    if i < 0:
-        raise DdaError(f"{path}: not an evidence chain location (.analysis/ or dda home)")
-    root = cp[:i]
-    return workdir_id(root), cp[i + 1:]
+    key, _root, name = _chain_location(path)
+    return key, name
 
 
-def heads_path(path: Path) -> Path:
+def _current_heads_path(path: Path) -> Path:
     key, name = heads_ref(path)
     return dda_home() / "heads" / f"{key}.{name.replace('/', '__')}.json"
 
 
+def _legacy_heads_mirrors(path: Path, name: str) -> list[Path]:
+    """Mirrors a pre-realpath build wrote under its unresolved-spelling key,
+    highest seq first; scanned only when the current-key mirror is absent. A
+    stale mirror reached through a retargeted link fails closed at append (the
+    mirror seq wins) and points the user at `dda verify-chain`."""
+    heads = dda_home() / "heads"
+    suffix = "." + name.replace("/", "__") + ".json"
+    try:
+        candidates = sorted(heads.glob("*.json"))
+    except OSError:
+        return []
+    cp = canonical_path(path)
+    found: list[tuple[int, Path]] = []
+    for cand in candidates:
+        if not cand.name.endswith(suffix):
+            continue
+        try:
+            meta = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        recorded = meta.get("file") if isinstance(meta, dict) else None
+        if isinstance(recorded, str) and canonical_path(recorded) == cp:
+            seq = meta.get("seq") if isinstance(meta.get("seq"), int) else 0
+            found.append((seq, cand))
+    found.sort(key=lambda item: (-item[0], item[1].name))
+    return [cand for _seq, cand in found]
+
+
+def _legacy_heads_mirror(path: Path, name: str) -> Path | None:
+    matches = _legacy_heads_mirrors(path, name)
+    return matches[0] if matches else None
+
+
+def heads_path(path: Path) -> Path:
+    key, _root, name = _chain_location(path)
+    current = dda_home() / "heads" / f"{key}.{name.replace('/', '__')}.json"
+    if not current.exists():
+        legacy = _legacy_heads_mirror(path, name)
+        if legacy is not None:
+            return legacy
+    return current
+
+
 def _workdir_root_for(path: Path) -> Path | None:
     """Workdir root for a workdir chain path, else None (global chains)."""
-    cp = canonical_path(path)
-    marker = "/.analysis/"
-    i = cp.rfind(marker)
-    if i < 0:
+    try:
+        _key, root, _name = _chain_location(path)
+    except DdaError:
         return None
-    return Path(cp[:i])
+    return None if root is None else Path(root)
 
 
 def _check_dda_home_binding(path: Path) -> None:
@@ -161,7 +216,13 @@ def _check_dda_home_binding(path: Path) -> None:
     if not recorded:
         return  # lock predates home binding; nothing to enforce
     current = canonical_path(dda_home())
-    if current != recorded:
+    same = current == recorded
+    if not same and isinstance(recorded, str) and os.path.isabs(recorded):
+        try:
+            same = canonical_path(recorded) == current
+        except (OSError, ValueError):
+            same = False
+    if not same:
         raise DdaError(
             f"{path}: current DDA_HOME ({current}) differs from the one recorded "
             f"at lock ({recorded}); refusing to consult a different heads mirror "
@@ -248,14 +309,15 @@ def _committed_checkpoint_seq(path: Path) -> int:
     cached on the commit/reflog state (ledger.chain_checkpoints).
     """
     from . import ledger as _ledger
-    root = _workdir_root_for(path)
+    try:
+        _key, root, rel = _chain_location(path)
+    except DdaError:
+        return 0
     if root is None:
         return 0
     best = 0
-    for _sha, heads in _ledger.chain_checkpoints(root):
+    for _sha, heads in _ledger.chain_checkpoints(Path(root)):
         try:
-            rel = canonical_path(path)[len(canonical_path(root)) + 1:]
-            rel = rel.replace("\\", "/")
             ent = heads.get(rel)
         except (AttributeError, TypeError):
             continue
@@ -360,7 +422,14 @@ def _append_locked(path: Path, record: dict) -> dict:
         raise DdaError(
             f"{path}: mirror moved under the file lock; run `dda verify-chain` "
             f"(§3.2 case 8)")
-    _write_json_atomic(heads_path(path), {"seq": seq, "hash": line_hash(line), "file": canonical_path(path)})
+    cur = _current_heads_path(path)
+    had = cur.exists()
+    _write_json_atomic(cur, {"seq": seq, "hash": line_hash(line), "file": canonical_path(path)})
+    if not had:
+        _key, name = heads_ref(path)
+        for legacy in _legacy_heads_mirrors(path, name):
+            if legacy != cur:
+                legacy.unlink(missing_ok=True)
     return rec
 
 

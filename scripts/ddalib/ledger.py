@@ -17,7 +17,7 @@ import unicodedata
 from pathlib import Path
 
 from . import chain, lockhash, lockstate
-from .layout import DdaError, Workdir, canonical_path, dda_home, load_config, read_text_lf
+from .layout import DdaError, Workdir, canonical_path, dda_home, load_config, read_text_lf, workdir_matches
 
 EXIT_CHAIN = 4
 
@@ -243,7 +243,8 @@ def exposure(wd: Workdir, aliases: list[str], watermarks: dict | None) -> dict:
     for rec in chain.read_records(unbound_log()):
         if wm.get("unbound") is not None and rec.get("seq", 0) <= wm["unbound"]:
             continue  # judged at the lock whose watermark G4 carries; only newer lines count
-        hits = [m for m in rec.get("matches") or [] if m.get("workdir_id") == wd.id and m.get("alias") in al]
+        hits = [m for m in rec.get("matches") or [] if m.get("alias") in al
+                and workdir_matches(wd, m.get("workdir_id"), m.get("workdir"))]
         if hits:
             found["unbound"].append({"seq": rec.get("seq"), "session": rec.get("session"), "tool": rec.get("tool"),
                                      "aliases": sorted({m["alias"] for m in hits})})
@@ -260,7 +261,7 @@ def exposure(wd: Workdir, aliases: list[str], watermarks: dict | None) -> dict:
     except DdaError:
         pass
     for wid, w in reg.items():
-        if wid == wd.id:
+        if workdir_matches(wd, wid, w.get("path") if isinstance(w, dict) else None):
             continue
         overlap = {oa for oa, loc in (w.get("roots") or {}).items()
                    if any(_locator_set(loc) & s for s in mine.values())}
@@ -279,7 +280,7 @@ def exposure(wd: Workdir, aliases: list[str], watermarks: dict | None) -> dict:
     other_done: list = []
     if mine_sessions:
         for wid, w in reg.items():
-            if wid == wd.id:
+            if workdir_matches(wd, wid, w.get("path") if isinstance(w, dict) else None):
                 continue
             other = Path(w["path"]) / ".analysis" / "runs.log"
             if other.is_file():
@@ -309,7 +310,8 @@ def exposure(wd: Workdir, aliases: list[str], watermarks: dict | None) -> dict:
     for s in sorted(other_sessions - seen_done):
         if s in mine_sessions and s in carried:
             for wid, w in reg.items():
-                if wid != wd.id and s in _release_line_sessions(w["path"]):
+                if not workdir_matches(wd, wid, w.get("path") if isinstance(w, dict) else None) \
+                        and s in _release_line_sessions(w["path"]):
                     found["session_history"].append({"workdir": w["path"], "seq": None, "session": s,
                                                       "kind": "release", "aliases": []})
                     break

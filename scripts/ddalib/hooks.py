@@ -15,7 +15,7 @@ import shlex
 from pathlib import Path
 
 from . import chain, footer, ledger, lockstate
-from .layout import REPO_ROOT, DdaError, Workdir, canonical_path, dda_home, load_config
+from .layout import REPO_ROOT, DdaError, Workdir, canonical_path, dda_home, legacy_canonical_path, load_config, workdir_matches
 from .matching import (CODE_TOOLS, FILE_WRITERS, ToolView, agent_writable, analysis_refs, analysis_tail, canon,
                        connector_aliases, human_only_violation, norm_text, referenced_aliases, signing_violation, under,
                        write_targets, written_paths_under)
@@ -63,7 +63,14 @@ class Ctx:
             except DdaError as exc:
                 self.config_error = str(exc)
                 from .binding import read_registry
-                raw = (read_registry()["workdirs"].get(self.wd.id) or {}).get("roots") or {}
+                entries = read_registry()["workdirs"]
+                entry = entries.get(self.wd.id)
+                if not isinstance(entry, dict):
+                    for wid, w in entries.items():
+                        if isinstance(w, dict) and workdir_matches(self.wd, wid, w.get("path")):
+                            entry = w
+                            break
+                raw = (entry or {}).get("roots") or {}
             self._roots = resolve_roots(raw, self.wd.root)
         return self._roots
 
@@ -124,10 +131,15 @@ def dda_subcommand(ctx: Ctx) -> list[str]:
     return _dda_words(ctx.tool_input)
 
 
+def _home_spellings() -> list[str]:
+    return sorted({canonical_path(dda_home()).lower(), legacy_canonical_path(dda_home()).lower()})
+
+
 def protected_home_mentioned(view: ToolView) -> list[str]:
     home = canonical_path(dda_home()).lower()
-    hits = sorted(p for p in view.paths if under(p, home))
-    if not hits and (home in view.blob or ".hermes/dda" in view.blob
+    homes = _home_spellings()
+    hits = sorted({p for p in view.paths if any(under(p, h) for h in homes)})
+    if not hits and (any(h in view.blob for h in homes) or ".hermes/dda" in view.blob
                      or ".hermes-home/dda" in view.blob or "dda_home" in view.blob):
         hits = [home]
     return hits
@@ -368,7 +380,8 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
         return allow()
     if targets is not None:
         tails = {t2 for t in targets for t2 in [analysis_tail(t)] if t2 is not None}
-        home_hits = [t for t in targets if under(t, canonical_path(dda_home()).lower())]
+        homes = _home_spellings()
+        home_hits = [t for t in targets if any(under(t, h) for h in homes)]
         plugin_hits = [t for t in targets if any(under(t, canonical_path(REPO_ROOT).lower() + s)
                                                  for s in ("/hooks", "/scripts"))]
     else:
