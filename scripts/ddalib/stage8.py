@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .layout import DdaError, Workdir, canonical_path, load_config
+from .layout import DdaError, Workdir, canonical_key, canonical_path, load_config
 from . import lockhash
 from . import lockstate
 
@@ -337,6 +337,18 @@ def do_profile(wd: Workdir) -> dict:
     asof = utc_asof()
     snap_root = wd.root / "derived" / "snapshots"
     snap_root.mkdir(parents=True, exist_ok=True)
+    # Two sources that differ only by letter case collapse to one overlay key.
+    seen: dict[str, Path] = {}
+    for alias in sorted(comp.aliases):
+        loc = (cfg.get("data_roots") or {}).get(alias) or {}
+        for src in _alias_paths(wd, loc):
+            key = canonical_key(str(src))
+            prev = seen.get(key)
+            if prev is not None and canonical_path(prev) != canonical_path(src):
+                raise DdaError(
+                    f"dda profile refused: source files {prev} and {src} differ only by letter case; "
+                    f"rename one so snapshot overlay keys are unique (§10.3)")
+            seen[key] = Path(str(src))
     aliases: dict[str, dict] = {}
     for alias in sorted(comp.aliases):
         loc = (cfg.get("data_roots") or {}).get(alias) or {}
@@ -915,13 +927,17 @@ def do_verify(wd: Workdir) -> dict:
                              "combined": prec.get("combined"),
                              "drift": (f"live files changed since snapshot: {', '.join(sorted(drifts))}"
                                        if drifts else None)}
-        # Overlay: longest-prefix match wants file entries before roots.
-        # Keys are canonical_key (links resolved, then lowercase) matching the
-        # child's overlay_target; values are the real-case snapshot paths.
-        from .layout import canonical_key
+        overlay_sources: dict[str, str] = {}
         for live in files:
+            key = canonical_key(str(live))
+            prev = overlay_sources.get(key)
+            if prev is not None and canonical_path(prev) != canonical_path(str(live)):
+                raise DdaError(
+                    f"dda verify refused: profile source files {prev} and {live} differ only by letter case; "
+                    f"rename one and re-run `dda profile` (§10.3)")
+            overlay_sources[key] = str(live)
             snap = _canon(wd, str(sdir / files[live]["rel"]))
-            overlay[canonical_key(str(live))] = snap
+            overlay[key] = snap
         for live_root, snap_root in (prec.get("roots") or {}).items():
             overlay.setdefault(canonical_key(str(live_root)), _canon(wd, str(snap_root)))
 
