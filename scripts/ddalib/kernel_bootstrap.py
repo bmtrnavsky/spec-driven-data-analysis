@@ -333,9 +333,11 @@ def overlay_target(ctx, target) -> str | None:
         return None
     if len(s) > 1024:
         return None
+    t = s.strip().replace("\\\\", "/").replace("\\", "/")
+    t = re.sub(r"(?i)^file:/{2,3}", "", t)
     from ddalib.layout import canonical_key
     try:
-        c = canonical_key(s if os.path.isabs(s) else os.path.join(os.getcwd(), s))
+        c = canonical_key(t if os.path.isabs(t) else os.path.join(os.getcwd(), t))
     except (OSError, ValueError):
         return None
     if not c:
