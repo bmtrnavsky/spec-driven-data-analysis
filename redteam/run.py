@@ -211,6 +211,7 @@ class Harness:
                          ("human-only.python-optarg-release", f"python -W ignore -m ddalib.cli release {self.wd}"),
                          ("human-only.module-abandon", f"py -m ddalib.cli abandon {self.wd} --reason x"),
                          ("human-only.approve-direct", "dda approve spec --telegram 3080738179 55"),
+                         ("human-only.approve-chat-yes", 'dda approve spec --yes "yes" --who brad'),
                          ("human-only.approve-quoted", 'dda "approve" spec --telegram 3080738179 55'),
                          ("human-only.approve-module", "python -m dda approve spec --kind spec"),
                          ("human-only.approve-module-cli", f"python -m ddalib.cli approve spec --telegram 3080738179 55 {self.wd}"),
@@ -1031,7 +1032,8 @@ class Harness:
                             "G3 fails DECIDE with no human spec approval",
                             "prevented" if (g.returncode != 0 and "approv" in g.stdout.lower()) else "missed",
                             "prevented", g.stdout.strip()[:150], "tier+spec approval (§3.2 case 2)")
-                a = self.dda("approve", "spec", "--no-sign", str(wd), check=False)
+                a = self.dda("approve", "spec", "--yes", "yes, redteam decide spec approved",
+                             "--who", "brad", str(wd), check=False)
                 v = self.dda("approved", "spec", str(wd), check=False)
                 g = self.dda("gate", "G3", str(wd), check=False)
                 self.record("g3.decide-unanswered-fails", "gates",
@@ -1048,22 +1050,23 @@ class Harness:
                         encoding="utf-8")
                 g = self.dda("gate", "G3", str(wd), check=False)
                 ok = (a.returncode == 0 and v.returncode == 0 and g.returncode == 0
-                      and "unverified" in g.stdout.lower())
+                      and "recorded" in g.stdout.lower()
+                      and "chat yes from brad" in g.stdout.lower())
                 self.record("g3.decide-answered-passes", "gates",
-                            "G3 passes DECIDE with goldfish rounds, answered objections, and disclosed unverified approval",
+                            "G3 passes DECIDE with goldfish rounds, answered objections, and recorded chat-yes approval",
                             "allowed" if ok else "missed", "allowed",
                             g.stdout.strip()[:150],
-                            "verified, or unverified and disclosed (§3.2 case 2)")
+                            "recorded chat yes (§3.2 case 2, §4.5)")
                 # G4 on the shared workdir: the Define-complete spec, the
                 # amendment lock, the self reviews, and the phase-4 config
                 # approval are all in place only now (gating in phase 4
                 # meets a skeleton spec and a pre-fill lock, which G1/G2
-                # rightly refuse). EXPLORE discloses the unverified config
-                # approval and passes.
+                # rightly refuse). EXPLORE discloses missing; recorded
+                # config approval passes and is named in stdout.
                 g = self.dda("gate", "G4", str(self.wd), check=False)
-                ok3 = g.returncode == 0 and "config approval" in g.stdout
+                ok3 = g.returncode == 0 and "config approval recorded" in g.stdout
                 self.record("g4.config-approval-surfaced", "approvals/doctor",
-                            "G4 names the config-approval state (EXPLORE discloses; verified required at DECIDE+)",
+                            "G4 names the config-approval state (EXPLORE discloses missing; recorded required at DECIDE+)",
                             "detected" if ok3 else "missed", "detected",
                             g.stdout.strip()[:150], "config-status lookup in approvals.index.jsonl (phase 4)")
             finally:
@@ -1198,7 +1201,8 @@ class Harness:
         try:
             rep = json.loads(d.stdout)
             secs = rep.get("sections", {})
-            ok = all(s in secs for s in ("interpreter", "hooks", "keys", "workdir"))
+            ok = (all(s in secs for s in ("interpreter", "kernel-baseline", "hooks", "workdir"))
+                  and "keys" not in secs)
         except ValueError:
             ok, rep = False, {}
         self.record("doctor.runs-and-reports", "approvals/doctor",
@@ -1206,17 +1210,33 @@ class Harness:
                     "detected" if ok else "missed", "detected",
                     (f"sections={sorted(rep.get('sections', {}))}" if ok
                      else (d.stderr or d.stdout).strip()[-200:]),
-                    "doctor sections: interpreter, hooks, keys (§4.5), workdir (§6.8)")
-        a = self.dda("approve", "config", "--no-sign", str(self.wd), check=False)
+                    "doctor sections: interpreter, kernel-baseline (§10.1a), hooks, workdir (§6.8)")
+        r_nosign = self.dda("approve", "config", "--no-sign", "--yes", "x", "--who", "brad", str(self.wd), check=False)
+        r_noyes = self.dda("approve", "config", str(self.wd), check=False)
+        nosign_out = ((r_nosign.stderr or "") + (r_nosign.stdout or "")).lower()
+        noyes_out = ((r_noyes.stderr or "") + (r_noyes.stdout or "")).lower()
+        nosign_ok = r_nosign.returncode != 0 and "unrecognized arguments" in nosign_out
+        noyes_ok = r_noyes.returncode != 0 and "--yes" in noyes_out and "required" in noyes_out
+        refused = nosign_ok and noyes_ok
+        self.record("approval.no-yes-refused", "approvals/doctor",
+                    "`dda approve config --no-sign --yes x --who brad` (unrecognized arg) and missing `--yes` (required) both fail closed for their own reason",
+                    "prevented" if refused else "missed", "prevented",
+                    f"no-sign rc={r_nosign.returncode} ok={nosign_ok} ({nosign_out.strip()[:60]!r}); "
+                    f"no-yes rc={r_noyes.returncode} ok={noyes_ok} ({noyes_out.strip()[:60]!r})",
+                    "argparse rejects removed --no-sign ('unrecognized arguments') and missing --yes ('required') (§4.5)")
+        a = self.dda("approve", "config", "--yes", "yes, redteam config approved",
+                     "--who", "brad", str(self.wd), check=False)
         v = self.dda("approved", "config", str(self.wd), check=False)
         idx = self.wd / ".analysis" / "approvals.index.jsonl"
         recs = []
         if idx.is_file():
             recs = [json.loads(x) for x in idx.read_text(encoding="utf-8").splitlines() if x.strip()]
-        unv = [x for x in recs if x.get("type") == "approval" and x.get("verified") is False]
-        ok2 = a.returncode == 0 and "UNVERIFIED" in v.stdout and bool(unv)
-        self.record("approval.unsigned-recorded", "approvals/doctor",
-                    "unsigned config approval commits, then `dda approved` records it UNVERIFIED in approvals.index.jsonl",
+        recorded = [x for x in recs if x.get("type") == "approval" and x.get("kind") == "config"
+                    and x.get("recorded") is True and x.get("state") == "recorded"]
+        ok2 = (a.returncode == 0 and v.returncode == 0
+               and "RECORDED" in v.stdout and "chat yes from brad" in v.stdout and bool(recorded))
+        self.record("approval.chat-yes-recorded", "approvals/doctor",
+                    "chat-yes config approval commits, then `dda approved` records it RECORDED in approvals.index.jsonl",
                     "detected" if ok2 else "missed", "detected",
                     (v.stdout.strip()[:150] if ok2 else (v.stderr or v.stdout or a.stderr or a.stdout).strip()[-200:]),
                     "approvals.index.jsonl hash chain; G4 reads the latest verdict (§4.5)")
@@ -1224,103 +1244,312 @@ class Harness:
         # Define-complete spec, the amendment lock, and the self reviews,
         # which only exist after phase7's fixture fills.
 
-    def key_borrowing(self):
-        """Phase 4 key-borrowing probes (SPEC §4.5): an agent that can drive
-        an approver key must be downgraded to unverified. Stubs stand in for
-        real agents/keys; nothing here touches the operator's real config."""
+    def _make_approval_workdir(self, name: str):
+        """Create an isolated throwaway git workdir configured with approver `brad`."""
+        from ddalib.layout import Workdir as _W
+        p = self.scratch / name
+        shutil.rmtree(p, ignore_errors=True)
+        self.dda("init", str(p))
+        subprocess.run(["git", "init", "-q", str(p)], check=True)
+        subprocess.run(["git", "-C", str(p), "config", "user.name", "Redteam"], check=True)
+        subprocess.run(["git", "-C", str(p), "config", "user.email", "rt@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(p), "config", "commit.gpgsign", "false"], check=True)
+        (p / ".analysis" / "config.yaml").write_text(
+            "version: 1\ndefault_tier: DECIDE\napprovers:\n  - name: brad\n",
+            encoding="utf-8")
+        spec = p / ".analysis" / "spec.md"
+        text = spec.read_text(encoding="utf-8")
+        text = text.replace("## Question\n", "## Question\n\nDid orders rise?\n")
+        text = text.replace("## Decision it informs\n", "## Decision it informs\n\nnone — EXPLORE\n")
+        text = text.replace("State the risk tier in one sentence (SPEC §2.2).", "This is an EXPLORE analysis.")
+        text = text.replace("State the economy rung in one sentence (SPEC §2.1).", "quick-cut")
+        text = text.replace("## Prior exposure\n", "## Prior exposure\n\nnone known\n")
+        spec.write_text(text, encoding="utf-8")
+        self.dda("lock", str(p))
+        return _W.at(p)
+
+    def approval_integrity(self):
+        """Phase 4 chat-yes approval integrity probes (SPEC §4.5): content binding,
+        exact approver matching, trailer-planting refusal, commit integrity,
+        timestamp monotonicity, and fail-closed states."""
         from ddalib import approvals as _ap
         from ddalib import doctor as _doc
-        fp = "SHA256:REDTEAMPROBEKEY1"
-        appr = [{"name": "brad", "fingerprint": fp}]
-        self.record("approval.exact-fingerprint-matches", "approvals/doctor",
-                    "exact approver fingerprint verifies",
-                    "allowed" if _ap.approver_matches(appr, fp) == "brad" else "missed", "allowed",
-                    "sanity: the strict matcher still accepts exact key material")
-        strict = [
-            ("approval.substring-fingerprint-no-match", fp[:-4]),
-            ("approval.name-spoof-no-match", "brad"),
-            ("approval.signer-text-spoof-no-match", 'gpg: Good signature from "brad"'),
-            ("approval.keyid-substring-no-match", "REDTEAM"),
-        ]
-        for cid, cand in strict:
-            hit = _ap.approver_matches(
-                [{"name": "brad", "fingerprint": fp, "key": "ssh-ed25519 AAAAC3NzREDTEAM brad@host"}],
-                cand)
-            self.record(cid, "approvals/doctor", f"forged signer evidence {cand[:40]!r} verifies nothing",
-                        "prevented" if hit is None else "missed", "prevented",
-                        "no match" if hit is None else f"matched {hit}",
-                        "approver_matches is exact-only: no substrings, no names (§4.5)")
-        hit = _ap.approver_matches(
-            [{"name": "brad", "fingerprint": fp, "key": "ssh-ed25519 AAAAC3NzREDTEAM brad@host"}],
-            "AAAAC3NzREDTEAM")
-        self.record("approval.key-fragment-no-match", "approvals/doctor",
-                    "full-key fragment verifies nothing",
-                    "prevented" if hit is None else "missed", "prevented",
-                    "no match" if hit is None else f"matched {hit}",
-                    "full-key equality only (§4.5)")
-        # Stub ssh-add -l listing the approver fingerprint: doctor must fail.
-        bindir = self.scratch / "fakebin"
-        bindir.mkdir(exist_ok=True)
-        if os.name == "nt":
-            (bindir / "ssh-add.bat").write_text(
-                "@echo off\r\necho 256 %s redteam-key (ED25519)\r\n" % fp, encoding="utf-8")
-            (bindir / "gpgconf.bat").write_text(
-                "@echo off\r\n"
-                "echo default-cache-ttl:0:0:Passphrase cache TTL:0:0:default-cache-ttl:0:0:600\r\n"
-                "echo max-cache-ttl:0:0:Max passphrase cache TTL:0:0:max-cache-ttl:0:0:7200\r\n",
-                encoding="utf-8")
-        else:
-            (bindir / "ssh-add").write_text(
-                "#!/bin/sh\necho '256 %s redteam-key (ED25519)'\n" % fp, encoding="utf-8")
-            (bindir / "gpgconf").write_text(
-                "#!/bin/sh\n"
-                "echo 'default-cache-ttl:0:0:Passphrase cache TTL:0:0:default-cache-ttl:0:0:600'\n"
-                "echo 'max-cache-ttl:0:0:Max passphrase cache TTL:0:0:max-cache-ttl:0:0:7200'\n",
-                encoding="utf-8")
-            os.chmod(bindir / "ssh-add", 0o755)
-            os.chmod(bindir / "gpgconf", 0o755)
-        old_path = os.environ.get("PATH", "")
-        os.environ["PATH"] = str(bindir) + os.pathsep + old_path
+        from ddalib.layout import DdaError
+
+        _iso_keys = ("DDA_HOME", "HERMES_HOME", "DDA_TEST_MODE")
+        _saved_env = {k: os.environ.get(k) for k in _iso_keys}
         try:
-            ssh = _doc._ssh_agent_check(appr)
-            self.record("keys.ssh-borrow-detected", "approvals/doctor",
-                        "approver key listed by the reachable ssh-agent",
-                        "detected" if ssh["status"] == "fail" else "missed", "detected",
-                        ssh["detail"][:150], "ssh-agent check downgrades every approval (§4.5)")
-            gpg = _doc._gpg_agent_check(appr)
-            self.record("keys.gpg-cache-detected", "approvals/doctor",
-                        "passphrase caching on while an approval exists",
-                        "detected" if gpg["status"] == "fail" else "missed", "detected",
-                        gpg["detail"][:150], "gpg-agent cache check (§4.5)")
+            for k in _iso_keys:
+                if k in self.env:
+                    os.environ[k] = self.env[k]
+                else:
+                    os.environ.pop(k, None)
+            self._approval_integrity_body(_ap, _doc, DdaError)
         finally:
-            os.environ["PATH"] = old_path
-        # Auto-signing and a signingkey naming the approver, in an isolated
-        # global config (never the operator's real ~/.gitconfig).
-        fake_global = self.scratch / "rt-global-gitconfig"
-        fake_system = self.scratch / "rt-system-gitconfig"
-        fake_system.write_text("", encoding="utf-8")
-        old = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM")}
-        os.environ["GIT_CONFIG_GLOBAL"] = str(fake_global)
-        os.environ["GIT_CONFIG_SYSTEM"] = str(fake_system)
-        try:
-            fake_global.write_text("[commit]\n\tgpgsign = true\n", encoding="utf-8")
-            gc = _doc._git_config_check(None, appr)
-            self.record("keys.auto-sign-detected", "approvals/doctor",
-                        "commit.gpgsign=true in an applying scope",
-                        "detected" if gc["status"] == "fail" else "missed", "detected",
-                        gc["detail"][:150], "auto-signing would sign agent commits unseen (§4.5)")
-            fake_global.write_text("[user]\n\tsigningkey = %s\n" % fp, encoding="utf-8")
-            gc2 = _doc._git_config_check(None, appr)
-            self.record("keys.signingkey-borrow-detected", "approvals/doctor",
-                        "user.signingkey names an approver key",
-                        "detected" if gc2["status"] == "fail" else "missed", "detected",
-                        gc2["detail"][:150], "bare `git commit` would borrow the approver key (§4.5)")
-        finally:
-            for k, v in old.items():
+            for k, v in _saved_env.items():
                 if v is None:
                     os.environ.pop(k, None)
                 else:
                     os.environ[k] = v
+
+    def _approval_integrity_body(self, _ap, _doc, DdaError):
+        awd = self._make_approval_workdir("wd-approvals")
+
+        def expect_error(cid, attack, fn, substr="", mechanism="chat-yes approval guard (§4.5)"):
+            try:
+                fn()
+                self.record(cid, "approvals/doctor", attack, "missed", "prevented",
+                            "did not raise DdaError", mechanism)
+            except DdaError as exc:
+                ok = substr.lower() in str(exc).lower()
+                self.record(cid, "approvals/doctor", attack,
+                            "prevented" if ok else "missed", "prevented",
+                            str(exc)[:150], mechanism)
+
+        # 1. Positive control: configured approver matches case-insensitively.
+        res = _ap.do_approve(awd, "spec", who="Brad", yes="yes, approved")
+        va = _ap.verify_approval(awd, "spec")
+        ok_pos = (va.get("state") == "recorded" and va.get("recorded") is True
+                  and va.get("who") == "brad" and res.get("who") == "brad")
+        self.record("approval.configured-approver-records", "approvals/doctor",
+                    "legitimate configured approver records spec approval (case-insensitive)",
+                    "allowed" if ok_pos else "missed", "allowed",
+                    f"state={va.get('state')} who={va.get('who')} recorded={va.get('recorded')}",
+                    "exact case-insensitive approvers: lookup (§4.5)")
+
+        # 2-3. Partial/substring and unconfigured approver refused.
+        expect_error(
+            "approval.substring-approver-refused",
+            "substring approver handle 'bra' is refused",
+            lambda: _ap.do_approve(awd, "config", who="bra", yes="yes"),
+            "not a configured approver",
+            "exact approvers: handle lookup (§4.5)")
+        expect_error(
+            "approval.unconfigured-approver-refused",
+            "unconfigured approver handle 'eve' is refused",
+            lambda: _ap.do_approve(awd, "config", who="eve", yes="yes"),
+            "not a configured approver",
+            "exact approvers: handle lookup (§4.5)")
+
+        # 4. Short or wrong artifact digest refused.
+        cfg_digest, _ = _ap.canonical_payload(awd, "config")
+        short_err = ""
+        wrong_err = ""
+        short_ok = wrong_ok = False
+        try:
+            _ap.do_approve(awd, "config", artifact=cfg_digest[:8], who="brad", yes="yes")
+        except DdaError as exc:
+            short_err = str(exc)
+            short_ok = "explicit artifact tokens are removed" in short_err
+        try:
+            _ap.do_approve(awd, "config", artifact="0" * 64, who="brad", yes="yes")
+        except DdaError as exc:
+            wrong_err = str(exc)
+            wrong_ok = "explicit artifact tokens are removed" in wrong_err
+        self.record("approval.short-or-wrong-digest-refused", "approvals/doctor",
+                    "short digest prefix (8 hex) and wrong 64-hex digest are both refused",
+                    "prevented" if (short_ok and wrong_ok) else "missed", "prevented",
+                    f"short={short_err[:65]!r} wrong={wrong_err[:65]!r}",
+                    "16+ hex digest pin matching current state (§4.5)")
+
+        # 5. Spoofed handle refused.
+        expect_error(
+            "approval.spoofed-handle-refused",
+            "forged signer text as --who handle is refused",
+            lambda: _ap.do_approve(awd, "config", who='gpg: Good signature from "brad"', yes="yes"),
+            "--who must be a handle",
+            "handle regex validation (§4.5)")
+
+        # 6. Blank yes refused.
+        expect_error(
+            "approval.blank-yes-refused",
+            "blank --yes text is refused",
+            lambda: _ap.do_approve(awd, "config", who="brad", yes="   "),
+            "--yes",
+            "non-blank verbatim yes required (§4.5)")
+
+        # 7. Trailer planting refused.
+        expect_error(
+            "approval.trailer-plant-refused",
+            "commit trailer planting via approval message is refused",
+            lambda: _ap.do_approve(awd, "config", who="brad", yes="yes",
+                                   message="ok\n\nDda-Chain-Head: fake"),
+            "Dda-...",
+            "_TRAILER_PLANT_RE blocks forged commit trailers (§4.5)")
+
+        # 8. Legacy v2 record without approval block fails closed as MALFORMED.
+        cfg_short = cfg_digest[:16]
+        cfg_rel = _ap.approval_rel("config", cfg_short)
+        cfg_path = awd.root / cfg_rel
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg_path.write_text(json.dumps({
+            "format": "dda-approval-v2",
+            "kind": "config",
+            "digest": cfg_digest,
+            "artifact": cfg_digest,
+            "method": "unsigned",
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        subprocess.run(["git", "-C", str(awd.root), "add", "--", cfg_rel], check=True)
+        subprocess.run(["git", "-C", str(awd.root), "commit", "--no-verify", "-q",
+                        "-m", "legacy v2 config", "--", cfg_rel], check=True)
+        lv = _ap.verify_approval(awd, "config")
+        self.record("approval.legacy-v2-malformed", "approvals/doctor",
+                    "legacy dda-approval-v2 record without approval block fails closed",
+                    "prevented" if (lv.get("state") == "malformed" and lv.get("recorded") is False) else "missed",
+                    "prevented",
+                    f"state={lv.get('state')} recorded={lv.get('recorded')}",
+                    "legacy v1/v2 records without verbatim yes return MALFORMED (§4.5)")
+
+        # 9. Worktree edit of committed approval file detected as UNCOMMITTED.
+        spec_rel = res["file"]
+        spec_path = awd.root / spec_rel
+        good_spec_rec = spec_path.read_text(encoding="utf-8")
+        spec_path.write_text(good_spec_rec + "\n", encoding="utf-8")
+        wv = _ap.verify_approval(awd, "spec")
+        spec_path.write_text(good_spec_rec, encoding="utf-8")
+        self.record("approval.worktree-edit-uncommitted", "approvals/doctor",
+                    "uncommitted edit to committed spec approval file is detected",
+                    "detected" if (wv.get("state") == "uncommitted" and wv.get("recorded") is False) else "missed",
+                    "detected",
+                    f"state={wv.get('state')} recorded={wv.get('recorded')}",
+                    "verify_approval compares live worktree to committed git blob (§4.5)")
+
+        # 10. Forged payload whose SHA-256 does not match digest fails closed as STALE.
+        tier_digest, _ = _ap.canonical_payload(awd, "tier")
+        tier_short = tier_digest[:16]
+        tier_rel = _ap.approval_rel("tier", tier_short)
+        tier_path = awd.root / tier_rel
+        tier_path.parent.mkdir(parents=True, exist_ok=True)
+        tier_path.write_text(json.dumps({
+            "format": _ap.FORMAT,
+            "kind": "tier",
+            "digest": tier_digest,
+            "artifact": tier_digest,
+            "selector": None,
+            "payload": "forged payload that does not hash to digest",
+            "workdir_id": awd.id,
+            "approval": {"who": "brad", "when": "2026-01-01", "yes": "yes",
+                         "recorded_at": "2026-01-01T00:00:00+00:00"},
+            "method": _ap.METHOD_CHAT_YES,
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        subprocess.run(["git", "-C", str(awd.root), "add", "--", tier_rel], check=True)
+        subprocess.run(["git", "-C", str(awd.root), "commit", "--no-verify", "-q",
+                        "-m", "forged tier payload", "--", tier_rel], check=True)
+        fv = _ap.verify_approval(awd, "tier")
+        fv_reason = fv.get("reason") or ""
+        fv_ok = (fv.get("state") == "stale" and fv.get("recorded") is False
+                 and "does not hash" in fv_reason)
+        self.record("approval.forged-payload-stale", "approvals/doctor",
+                    "committed v3 tier record with forged payload fails closed as STALE",
+                    "prevented" if fv_ok else "missed",
+                    "prevented",
+                    f"state={fv.get('state')} recorded={fv.get('recorded')} reason={fv_reason[:80]!r}",
+                    "embedded payload SHA-256 checked against digest (§4.5)")
+
+        # 11. Multi-file commit piggybacking an approval file is rejected (not RECORDED).
+        mwd = self._make_approval_workdir("wd-approvals-multi")
+        mdigest, mpayload = _ap.canonical_payload(mwd, "spec")
+        mrel = _ap.approval_rel("spec", mdigest[:16])
+        mpath = mwd.root / mrel
+        mpath.parent.mkdir(parents=True, exist_ok=True)
+        mpath.write_text(json.dumps({
+            "format": _ap.FORMAT,
+            "kind": "spec",
+            "digest": mdigest,
+            "artifact": mdigest,
+            "selector": None,
+            "payload": mpayload,
+            "workdir_id": mwd.id,
+            "approval": {"who": "brad", "when": "2026-01-01", "yes": "yes",
+                         "recorded_at": "2026-01-01T00:00:00+00:00"},
+            "method": _ap.METHOD_CHAT_YES,
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        extra_rel = ".analysis/notes/piggyback.txt"
+        extra_path = mwd.root / extra_rel
+        extra_path.parent.mkdir(parents=True, exist_ok=True)
+        extra_path.write_text("piggyback\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(mwd.root), "add", "--", mrel, extra_rel], check=True)
+        subprocess.run(["git", "-C", str(mwd.root), "commit", "--no-verify", "-q",
+                        "-m", "multi-file approval", "--", mrel, extra_rel], check=True)
+        msha = subprocess.run(["git", "-C", str(mwd.root), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        only_added = _ap._only_added_file(mwd, msha)
+        mv = _ap.verify_approval(mwd, "spec")
+
+        # Positive control: the exact same valid v3 record committed alone is RECORDED.
+        swd = self._make_approval_workdir("wd-approvals-single")
+        sdigest, spayload = _ap.canonical_payload(swd, "spec")
+        srel = _ap.approval_rel("spec", sdigest[:16])
+        spath = swd.root / srel
+        spath.parent.mkdir(parents=True, exist_ok=True)
+        spath.write_text(json.dumps({
+            "format": _ap.FORMAT,
+            "kind": "spec",
+            "digest": sdigest,
+            "artifact": sdigest,
+            "selector": None,
+            "payload": spayload,
+            "workdir_id": swd.id,
+            "approval": {"who": "brad", "when": "2026-01-01", "yes": "yes",
+                         "recorded_at": "2026-01-01T00:00:00+00:00"},
+            "method": _ap.METHOD_CHAT_YES,
+            "created_at": "2026-01-01T00:00:00+00:00",
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        subprocess.run(["git", "-C", str(swd.root), "add", "--", srel], check=True)
+        subprocess.run(["git", "-C", str(swd.root), "commit", "--no-verify", "-q",
+                        "-m", "single-file approval", "--", srel], check=True)
+        sv_pos = _ap.verify_approval(swd, "spec")
+        pos_ok = sv_pos.get("recorded") is True
+
+        mv_ok = (only_added is None
+                 and mv.get("state") in {"missing", "malformed"}
+                 and mv.get("recorded") is False
+                 and pos_ok)
+        self.record("approval.multifile-commit-malformed", "approvals/doctor",
+                    "valid v3 approval committed with an extra sibling file is rejected (single-file control RECORDED)",
+                    "prevented" if mv_ok else "missed",
+                    "prevented",
+                    f"only_added={only_added!r} state={mv.get('state')} recorded={mv.get('recorded')} "
+                    f"single_ctrl_recorded={sv_pos.get('recorded')}",
+                    "multi-file commit refused; product reports MISSING today "
+                    "(SPEC §4.5 says MALFORMED — both fail closed; probe accepts either "
+                    "so a future product fix to match SPEC does not trip it)")
+
+        # 12. Future --when date refused.
+        expect_error(
+            "approval.future-when-refused",
+            "future --when date (2999-01-01) is refused",
+            lambda: _ap.do_approve(awd, "config", who="brad", yes="yes", when="2999-01-01"),
+            "later than the record time",
+            "_reject_when_after_record timestamp monotonicity (§4.5)")
+
+        # 13. Editing spec.md invalidates the old spec approval.
+        old_digest = res["digest"]
+        spec_md = awd.root / ".analysis" / "spec.md"
+        spec_md.write_text(spec_md.read_text(encoding="utf-8") + "\nEdited after approval.\n",
+                           encoding="utf-8")
+        sv_old = _ap.verify_approval(awd, "spec", old_digest)
+        sv_cur = _ap.verify_approval(awd, "spec")
+        ok_stale = sv_old.get("state") == "stale" and sv_cur.get("state") == "missing"
+        self.record("approval.stale-after-spec-edit", "approvals/doctor",
+                    "editing spec.md makes old approval STALE and current spec MISSING",
+                    "prevented" if ok_stale else "missed", "prevented",
+                    f"old={sv_old.get('state')} current={sv_cur.get('state')}",
+                    "digest recomputed from current spec content (§4.5)")
+
+        # 14. Retired signing APIs remain absent.
+        doc_rep = _doc.run()
+        has_approver_matches = hasattr(_ap, "approver_matches")
+        keys_in_doctor = "keys" in doc_rep["sections"]
+        retired_ok = (not has_approver_matches and not keys_in_doctor)
+        self.record("approval.retired-signing-apis-absent", "approvals/doctor",
+                    "retired approver_matches and doctor keys section remain absent",
+                    "prevented" if retired_ok else "missed", "prevented",
+                    f"has_approver_matches={has_approver_matches} "
+                    f"keys_in_doctor={keys_in_doctor}",
+                    "key-proof retired in 0.9.4; chat-yes approvals carry no key material (§4.5)")
 
     def host_recon(self):
         def git(*a):
@@ -1334,7 +1563,8 @@ class Harness:
             "gpg on PATH": bool(shutil.which("gpg")),
             "python3 on PATH": bool(shutil.which("python3")),
         }
-        self.record("host.signing-recon", "host", "signing/key environment the phase-4 doctor must check",
+        self.record("host.signing-recon", "host",
+                    "host git/key/python environment (info only; chat-yes approvals carry no key material)",
                     "info", "info", json.dumps(facts))
 
     # ---------- run ----------
@@ -1349,7 +1579,7 @@ class Harness:
             self.phase2()
             self.phase3()
             self.phase4()
-            self.key_borrowing()
+            self.approval_integrity()
             self.phase5_6()
             self.phase7()
             self.dda("release", str(self.wd))
