@@ -61,8 +61,13 @@ def sha256_file(path: Path) -> str:
 
 
 def _canon(wd: Workdir, p: str) -> str:
-    from .matching import canon
-    return canon(p, str(wd.root))
+    """Resolve links and normalize separators; keep letter case where the OS
+    distinguishes it (POSIX snapshot/profile paths)."""
+    from .layout import canonical_path
+    s = str(p)
+    if not os.path.isabs(s):
+        s = str(wd.root / s)
+    return canonical_path(s)
 
 
 def _require_lock(wd: Workdir):
@@ -910,11 +915,18 @@ def do_verify(wd: Workdir) -> dict:
                              "drift": (f"live files changed since snapshot: {', '.join(sorted(drifts))}"
                                        if drifts else None)}
         # Overlay: longest-prefix match wants file entries before roots.
+        # Keys stay matching.canon (the child matches lower-cased targets);
+        # values are the real-case snapshot paths the child opens.
+        from .matching import canon as _overlay_key
         for live in files:
             snap = _canon(wd, str(sdir / files[live]["rel"]))
-            overlay[live] = snap
+            key = _overlay_key(str(live), str(wd.root))
+            if key is not None:
+                overlay[key] = snap
         for live_root, snap_root in (prec.get("roots") or {}).items():
-            overlay.setdefault(live_root, snap_root)
+            key = _overlay_key(str(live_root), str(wd.root))
+            if key is not None:
+                overlay.setdefault(key, _canon(wd, str(snap_root)))
 
     # Reference run: latest successful run of the locked body under this lock.
     ref = None
