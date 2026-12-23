@@ -5,11 +5,13 @@ Host-independent: the stub channel (DDA_BASELINE_DIR) makes "all present" and
 "one missing" reproduce on any machine, with or without the real stack.
 Run: python -m unittest discover -s tests -v
 """
+import io
 import os
 import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -18,11 +20,15 @@ sys.path.insert(0, str(REPO / "scripts"))
 from ddalib import chain, cli, doctor, kernel, ledger  # noqa: E402
 from ddalib.layout import DdaError, Workdir  # noqa: E402
 
-# Importable stubs for the whole baseline. `connect` and `get_ipython` are the
-# two attributes the wrappers touch at wrap time; the rest only has to import.
+# Importable stubs for the whole baseline. `connect`, `read_csv`, the pyarrow
+# dataset entry point and `get_ipython` are the attributes the wrappers touch
+# at wrap time; the rest only has to import.
 STUBS = {name: "" for name in kernel.BASELINE}
 STUBS["duckdb"] = "def connect(*a, **k):\n    raise RuntimeError('stub')\n"
 STUBS["IPython"] = "def get_ipython():\n    return None\n"
+STUBS["polars"] = "def read_csv(*a, **k):\n    return None\n"
+STUBS["pyarrow"] = ("class _NS:\n    def dataset(self, *a, **k):\n        return None\n"
+                    "dataset = _NS()\n")
 
 
 class BaselineTests(unittest.TestCase):
@@ -382,6 +388,120 @@ class BaselineTests(unittest.TestCase):
         proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("hash", (proc.stdout + proc.stderr).lower())
+
+    def test_install_holds_kernel_active_lock_during_installer(self):
+        self.stack()
+        pins = kernel.baseline_lock()
+        real = kernel.baseline_report
+        kernel.baseline_report = lambda: {
+            "versions": {p: pins[kernel.dist_name(p)] for p in kernel.BASELINE},
+            "missing": [], "wrappers": {}}
+        self.addCleanup(setattr, kernel, "baseline_report", real)
+        marker = self.tmp / "lock-during-install.txt"
+        probe = self.tmp / "installer_lock_probe.py"
+        probe.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(REPO / 'scripts')!r})\n"
+            "from ddalib import chain, kernel\n"
+            f"marker = {str(marker)!r}\n"
+            "try:\n"
+            "    with kernel.kernel_active_lock():\n"
+            "        open(marker, 'w').write('free')\n"
+            "except chain.ChainBusy:\n"
+            "    open(marker, 'w').write('busy')\n",
+            encoding="utf-8")
+        kernel.baseline_install_argv = lambda: [sys.executable, str(probe)]
+        rc, lines = kernel.do_baseline_install("go ahead")
+        self.assertEqual(rc, 0, "\n".join(lines))
+        self.assertEqual(marker.read_text(encoding="utf-8"), "busy")
+
+    def test_install_holds_kernel_active_lock_during_verify(self):
+        self.stack()
+        pins = kernel.baseline_lock()
+        real = kernel.baseline_report
+        seen = []
+
+        def probe():
+            try:
+                with kernel.kernel_active_lock():
+                    seen.append("free")
+            except chain.ChainBusy:
+                seen.append("busy")
+            return {"versions": {p: pins[kernel.dist_name(p)] for p in kernel.BASELINE},
+                    "missing": [], "wrappers": {}}
+
+        kernel.baseline_report = probe
+        self.addCleanup(setattr, kernel, "baseline_report", real)
+        noop = self.tmp / "noop.py"
+        noop.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        kernel.baseline_install_argv = lambda: [sys.executable, str(noop)]
+        rc, lines = kernel.do_baseline_install("go ahead")
+        self.assertEqual(rc, 0, "\n".join(lines))
+        self.assertEqual(seen, ["busy"])
+
+    def test_cli_maps_chain_busy_to_dda_error(self):
+        real = cli.cmd_version
+
+        def busy(_args):
+            raise chain.ChainBusy("evidence log busy")
+
+        cli.cmd_version = busy
+        self.addCleanup(setattr, cli, "cmd_version", real)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(["version"])
+        self.assertEqual(rc, 1)
+        self.assertIn("evidence log busy", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_zero_entry_point_wrappers_are_detect_only_gaps(self):
+        d = self.stack()
+        (d / "polars.py").write_text("", encoding="utf-8")
+        (d / "pyarrow.py").write_text("", encoding="utf-8")
+        rep = kernel.baseline_report()
+        for lib in ("polars", "pyarrow"):
+            state = rep["wrappers"][lib]
+            self.assertTrue(state.startswith("detect-only"), state)
+            self.assertTrue(kernel.wrapper_gap(state), state)
+        checks = {c["name"]: c for c in doctor.baseline_checks()}
+        for lib in ("polars", "pyarrow"):
+            self.assertEqual(checks[f"baseline-wrap:{lib}"]["status"], "warn")
+        self.assertEqual(checks["baseline-wrap:duckdb"]["status"], "pass")
+        policy = kernel.network_policy_for(rep["wrappers"], status_trusted=True)
+        self.assertTrue(policy.startswith("detect-only"), policy)
+        self.assertIn("polars", policy)
+        self.assertIn("pyarrow", policy)
+
+    def test_lockfile_refuses_non_package_specs_and_pip_options(self):
+        old_lock = kernel.BASELINE_LOCK
+        self.addCleanup(setattr, kernel, "BASELINE_LOCK", old_lock)
+        fake_hash = "sha256:" + ("a" * 64)
+        base = [f"{d}=={v} --hash={fake_hash}" for d, v in kernel.baseline_lock().items()]
+        for bad in ("-r evil-requirements.txt==1",
+                    "evil @ https://attacker.example/x.whl==1"):
+            with self.subTest(spec=bad):
+                path = self.tmp / "malicious.lock"
+                path.write_text("\n".join(base + [f"{bad} --hash={fake_hash}"]) + "\n",
+                                encoding="utf-8")
+                kernel.BASELINE_LOCK = path
+                with self.assertRaises(DdaError):
+                    kernel.baseline_lock_entries()
+
+    def test_preflight_error_rejects_empty_versions_with_empty_missing(self):
+        self.assertIsNone(kernel.preflight_error({"pandas": "1.0"}, []))
+        msg = kernel.preflight_error({}, [])
+        self.assertIsInstance(msg, str)
+        self.assertIn("preflight", msg)
+        self.assertIn("no baseline versions", msg)
+        self.assertEqual(kernel.preflight_error({}, ["preflight did not complete"]),
+                         "preflight did not complete")
+        real = kernel.baseline_report
+        kernel.baseline_report = lambda: {"versions": {}, "missing": [], "wrappers": {}}
+        self.addCleanup(setattr, kernel, "baseline_report", real)
+        checks = doctor.baseline_checks()
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["name"], "kernel-baseline-preflight")
+        self.assertEqual(checks[0]["status"], "fail")
 
 
 if __name__ == "__main__":

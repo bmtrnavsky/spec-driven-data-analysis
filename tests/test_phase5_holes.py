@@ -325,6 +325,30 @@ class TestFooterLineEndings(HolesSetup):
         self.assertEqual(answer.read_bytes(), before)
         self.assertFalse((self.wd.root / "reports" / "crlf-forged.md").exists())
 
+    def test_with_deviations_preserves_crlf_body_before_provenance(self):
+        from ddalib import cli
+        head = "# Answer\r\n\r\nbody line\r\n\r\n"
+        tail = "## Tail\r\nkept  \r\n"
+        doc = head + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+        out = cli._with_deviations(self.wd, doc)
+        self.assertTrue(out.startswith(head), repr(out[:60]))
+        self.assertIn("## What the run did on its own\r\n\r\nNone.\r\n\r\n## Provenance", out)
+        self.assertTrue(out.endswith(tail), repr(out[-40:]))
+        self.assertNotIn("\n", out.replace("\r\n", ""), "mixed line endings in the CRLF report")
+
+    def test_replace_footer_append_preserves_body_trailing_eols(self):
+        from ddalib import footer
+        new = "## Provenance\n- lock hash: 000000000000\n"
+        for eol, body in (("\r\n", "# Answer\r\n\r\nBody.  \r\n\r\n\r\n"),
+                          ("\n", "# Answer\n\nBody.  \n\n\n")):
+            with self.subTest(eol=repr(eol)):
+                out = footer.replace_footer(body, new)
+                self.assertEqual(
+                    out,
+                    body[:-len(eol)] + eol * 2 + "## Provenance" + eol
+                    + "- lock hash: 000000000000" + eol,
+                    repr(out))
+
 
 class TestGitcheckHardened(HolesSetup):
     def _stage(self, rel, content="a,b\n1,2\n"):

@@ -61,8 +61,9 @@ CUSTOMERS = "name,plan\nAlice,pro\nBob,free\nCarol,pro\n"
 STUBS = {
     "pandas": "",
     "numpy": "",
-    "pyarrow": "",
-    "polars": "",
+    "pyarrow": ("class _NS:\n    def dataset(self, *a, **k):\n        return None\n"
+                "dataset = _NS()\n"),
+    "polars": "def read_csv(*a, **k):\n    return None\n",
     "duckdb": "def connect(*a, **k):\n    raise RuntimeError('stub')\n",
     "scipy": "",
     "statsmodels": "",
@@ -292,6 +293,17 @@ class TestKernelRun(Base):
         with self.assertRaises(DdaError) as cm:
             kernel.do_run(self.wd, "v1", str(self.wd.analysis / "variants" / "v1.py"), [], seed=1)
         self.assertIn("does not start", str(cm.exception))
+
+    def test_run_refused_while_kernel_active_lock_held(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        with kernel.kernel_active_lock():
+            with self.assertRaises(DdaError) as cm:
+                kernel.do_run(self.wd, "v1", str(sp), [], session="s-busy", seed=1)
+        self.assertIn("active", str(cm.exception).lower())
 
     def test_run_ignores_poisoned_pythonpath(self):
         # Isolation: a swapped `ddalib` on PYTHONPATH must not become the
@@ -1054,6 +1066,19 @@ class TestFooterKernelPolicy(Base):
         self.assertEqual(footer.check(self.wd, sk2), [])
         claim2 = sk2.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
         self.assertTrue([p for p in footer.check(self.wd, claim2) if "no verified kernel record" in p])
+
+    def test_reference_kernel_record_rejects_kernel_path_outside_runs_kernels(self):
+        self.lock()
+        lock = lockstate.read_lock(self.wd)
+        decoy = self.wd.analysis / "outside-kernel.json"
+        decoy.write_text(json.dumps({"forged": True}), encoding="utf-8")
+        digest = hashlib.sha256(decoy.read_bytes()).hexdigest()
+        for kernel_field in (str(decoy), "runs/kernels/../../outside-kernel.json"):
+            chain.append(ledger.specs_tried(self.wd), {
+                "type": "run", "variant": "v1", "run_id": "evil",
+                "lock_hash": lock["lock_hash"], "kernel": kernel_field,
+                "kernel_hash": digest, "returncode": 0})
+            self.assertIsNone(kernel.reference_kernel_record(self.wd), kernel_field)
 
     def test_footer_kernel_field_checks_seed_audit_hook_and_wrappers(self):
         self.stub_baseline()

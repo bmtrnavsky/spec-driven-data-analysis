@@ -180,8 +180,9 @@ class P8Setup(unittest.TestCase):
         stubs = {
             "pandas": "",
             "numpy": "",
-            "pyarrow": "",
-            "polars": "",
+            "pyarrow": ("class _NS:\n    def dataset(self, *a, **k):\n        return None\n"
+                        "dataset = _NS()\n"),
+            "polars": "def read_csv(*a, **k):\n    return None\n",
             "duckdb": "def connect(*a, **k):\n    raise RuntimeError('stub')\n",
             "scipy": "",
             "statsmodels": "",

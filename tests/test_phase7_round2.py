@@ -157,12 +157,18 @@ class P7R2Setup(unittest.TestCase):
     def stub_baseline(self):
         d = self.tmp / "stubs"
         d.mkdir(exist_ok=True)
+        special = {
+            "duckdb": "def connect(*a, **k):\n    raise RuntimeError('stub')\n",
+            "IPython": "def get_ipython():\n    return None\n",
+            "jupyter_client": "def get_ipython():\n    return None\n",
+            "polars": "def read_csv(*a, **k):\n    return None\n",
+            "pyarrow": ("class _NS:\n    def dataset(self, *a, **k):\n        return None\n"
+                        "dataset = _NS()\n"),
+        }
         for name in ("pandas", "numpy", "pyarrow", "polars", "duckdb", "scipy",
                      "statsmodels", "sklearn", "matplotlib", "seaborn",
                      "openpyxl", "xlrd", "ipykernel", "IPython", "jupyter_client"):
-            body = ("def get_ipython():\n    return None\n" if name in ("IPython", "jupyter_client")
-                    else ("def connect(*a, **k):\n    raise RuntimeError('stub')\n" if name == "duckdb"
-                          else '"""stub"""\n'))
+            body = special.get(name, '"""stub"""\n')
             (d / f"{name}.py").write_text(body, encoding="utf-8")
         os.environ["DDA_BASELINE_DIR"] = str(d)
         self.env["DDA_BASELINE_DIR"] = str(d)

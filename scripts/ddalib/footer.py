@@ -122,7 +122,8 @@ def replace_footer(text: str, new_footer: str) -> str:
     new = new_footer.replace("\r\n", "\n").replace("\n", eol).rstrip("\r\n")
     span = _provenance_span(text)
     if span is None:
-        base = text.rstrip("\r\n")
+        m = re.search(r"(\r\n|\n|\r)\Z", text)
+        base = text[:m.start()] if m else text
         return (base + eol * 2 + new + eol) if base else new + eol
     i, j = span
     after = text[j:]

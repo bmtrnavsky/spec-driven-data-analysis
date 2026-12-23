@@ -123,6 +123,18 @@ def record_network_policy(record: object) -> str:
     return network_policy_for(rec.get("wrappers") if trusted else None, status_trusted=trusted)
 
 
+def kernel_record_path(wd: Workdir, run: dict) -> Path | None:
+    """The kernel record path for a ledger run entry, confined to
+    `.analysis/runs/kernels/<run_id>.json`; None when the entry names any
+    other path (absolute, traversal, or mismatched file)."""
+    rid = run.get("run_id")
+    if not isinstance(rid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", rid):
+        return None
+    if run.get("kernel") != f"runs/kernels/{rid}.json":
+        return None
+    return wd.analysis / "runs" / "kernels" / f"{rid}.json"
+
+
 def reference_kernel_record(wd: Workdir) -> dict | None:
     """The hash-bound kernel record the footer describes (§8): the latest
     successful run of the locked variant under the current lock, or (no
@@ -140,7 +152,9 @@ def reference_kernel_record(wd: Workdir) -> dict | None:
     if not runs:
         return None
     r = runs[-1]
-    kp = wd.analysis / str(r.get("kernel") or "")
+    kp = kernel_record_path(wd, r)
+    if kp is None:
+        return None
     try:
         raw = kp.read_bytes()
     except OSError:
@@ -513,6 +527,10 @@ def baseline_lock_entries(path: Path | None = None) -> list[dict]:
         ver = ver.strip()
         if not sep or not name or not ver or any(ch.isspace() for ch in ver):
             raise DdaError(f"baseline lockfile line is not `name==version`: {line!r} ({lock_path})")
+        if not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)
+                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+!-]*", ver)):
+            raise DdaError(f"baseline lockfile name or version is not a plain package spec: "
+                           f"{name!r}=={ver!r} ({lock_path})")
         hashes: list[str] = []
         for opt in opt_tokens:
             m = _HASH_OPT_RE.match(opt)
@@ -564,6 +582,8 @@ def preflight_error(versions: object, missing: object, *, error: object = None) 
         non_pkgs = [str(m) for m in missing if str(m) not in BASELINE]
         if non_pkgs:
             return "; ".join(non_pkgs)
+    if not versions:
+        return "preflight returned no baseline versions"
     return None
 
 
@@ -619,77 +639,80 @@ def do_baseline_install(yes: str, wd: Workdir | None = None) -> tuple[int, list[
     """
     if not (yes or "").strip():
         raise DdaError('the install needs the user\'s yes: dda baseline install --yes "<their words>"')
+    lock = kernel_active_lock()
     try:
-        with kernel_active_lock():
-            pass
+        lock.__enter__()
     except chain.ChainBusy:
         raise DdaError("baseline install refused while a kernel run is active; "
                        "install is before a run, never during one (§10.1a)") from None
-    pins = baseline_lock()
-    argv = baseline_install_argv()
-    target_ledger = ledger.ledger_path(wd) if wd is not None else ledger.baseline_ledger()
-    lines = [f"installing {len(BASELINE)} pinned baseline package(s) into {sys.executable}",
-             "  " + " ".join(argv)]
-
-    def _record(versions_recorded: dict, missing_recorded: list, ok_flag: bool,
-                install_rc: int = 0, err: str | None = None) -> None:
-        chain.append(target_ledger, {
-            "type": "baseline-install",
-            "yes": yes.strip(),
-            "interpreter": sys.executable,
-            "versions": dict(versions_recorded),
-            "missing": list(missing_recorded),
-            "ok": ok_flag,
-            **({"returncode": install_rc} if install_rc else {}),
-            **({"preflight_error": err} if err else {}),
-        })
-
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
-    except OSError as exc:
-        lines.append(f"FAIL install did not start: {exc.strerror or exc}")
-        _record({}, [], False, install_rc=1)
-        return 1, lines
-    if proc.returncode != 0:
-        lines.append(f"FAIL install exited {proc.returncode}; nothing was verified:")
-        lines.append((proc.stderr or proc.stdout).strip()[-1500:])
-        rc = proc.returncode or 1
-        _record({}, [], False, install_rc=rc)
-        return rc, lines
-    rep = baseline_report()
-    err = preflight_error(rep.get("versions"), rep.get("missing"),
-                          error=rep.get("preflight_error"))
-    if err:
-        lines.append(f"FAIL baseline preflight did not complete after install: {err}")
-        _record({}, [], False, err=err)
-        return 1, lines
-    bad, drifted = [], []
-    for pkg in BASELINE:
-        want = pins[dist_name(pkg)]
-        have = rep["versions"].get(pkg)
-        # Importability is the §10.1a contract and the only fatal verdict: an
-        # unimportable package refuses the kernel. A different version still
-        # starts, so it is reported on the line, not failed.
-        ok = have is not None
-        off_pin = ok and have != want
-        lines.append(f"  {'ok  ' if ok else 'FAIL'} {dist_name(pkg)} {have or 'missing'}"
-                     + ("" if ok and not off_pin else f" (pinned {want})")
-                     + (" — different version" if off_pin else ""))
-        if not ok:
-            bad.append(dist_name(pkg))
-        elif off_pin:
-            drifted.append(dist_name(pkg))
-    _record(rep.get("versions") or {}, rep.get("missing") or [], not bad)
-    if bad:
-        lines.append(f"baseline NOT complete: {len(bad)} of {len(BASELINE)} failed "
-                     f"({', '.join(bad)}) — `dda run` will refuse to start")
-        return 1, lines
-    if drifted:
-        lines.append(f"baseline complete; {len(drifted)} of {len(BASELINE)} off the pinned version "
-                     f"({', '.join(drifted)}) — it starts, but the environment hash will differ")
+        pins = baseline_lock()
+        argv = baseline_install_argv()
+        target_ledger = ledger.ledger_path(wd) if wd is not None else ledger.baseline_ledger()
+        lines = [f"installing {len(BASELINE)} pinned baseline package(s) into {sys.executable}",
+                 "  " + " ".join(argv)]
+
+        def _record(versions_recorded: dict, missing_recorded: list, ok_flag: bool,
+                    install_rc: int = 0, err: str | None = None) -> None:
+            chain.append(target_ledger, {
+                "type": "baseline-install",
+                "yes": yes.strip(),
+                "interpreter": sys.executable,
+                "versions": dict(versions_recorded),
+                "missing": list(missing_recorded),
+                "ok": ok_flag,
+                **({"returncode": install_rc} if install_rc else {}),
+                **({"preflight_error": err} if err else {}),
+            })
+
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
+        except OSError as exc:
+            lines.append(f"FAIL install did not start: {exc.strerror or exc}")
+            _record({}, [], False, install_rc=1)
+            return 1, lines
+        if proc.returncode != 0:
+            lines.append(f"FAIL install exited {proc.returncode}; nothing was verified:")
+            lines.append((proc.stderr or proc.stdout).strip()[-1500:])
+            rc = proc.returncode or 1
+            _record({}, [], False, install_rc=rc)
+            return rc, lines
+        rep = baseline_report()
+        err = preflight_error(rep.get("versions"), rep.get("missing"),
+                              error=rep.get("preflight_error"))
+        if err:
+            lines.append(f"FAIL baseline preflight did not complete after install: {err}")
+            _record({}, [], False, err=err)
+            return 1, lines
+        bad, drifted = [], []
+        for pkg in BASELINE:
+            want = pins[dist_name(pkg)]
+            have = rep["versions"].get(pkg)
+            # Importability is the §10.1a contract and the only fatal verdict: an
+            # unimportable package refuses the kernel. A different version still
+            # starts, so it is reported on the line, not failed.
+            ok = have is not None
+            off_pin = ok and have != want
+            lines.append(f"  {'ok  ' if ok else 'FAIL'} {dist_name(pkg)} {have or 'missing'}"
+                         + ("" if ok and not off_pin else f" (pinned {want})")
+                         + (" — different version" if off_pin else ""))
+            if not ok:
+                bad.append(dist_name(pkg))
+            elif off_pin:
+                drifted.append(dist_name(pkg))
+        _record(rep.get("versions") or {}, rep.get("missing") or [], not bad)
+        if bad:
+            lines.append(f"baseline NOT complete: {len(bad)} of {len(BASELINE)} failed "
+                         f"({', '.join(bad)}) — `dda run` will refuse to start")
+            return 1, lines
+        if drifted:
+            lines.append(f"baseline complete; {len(drifted)} of {len(BASELINE)} off the pinned version "
+                         f"({', '.join(drifted)}) — it starts, but the environment hash will differ")
+            return 0, lines
+        lines.append(f"baseline complete: {len(BASELINE)} of {len(BASELINE)} at the pinned versions")
         return 0, lines
-    lines.append(f"baseline complete: {len(BASELINE)} of {len(BASELINE)} at the pinned versions")
-    return 0, lines
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def environment_hash(versions: dict[str, str | None], kernel_yaml: bytes | None) -> str:
@@ -956,10 +979,15 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     t0 = time.time()
     # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
     # so its stdio encoding is the platform locale, not necessarily UTF-8.
-    with kernel_active_lock():
-        proc = subprocess.run([sys.executable, "-I", "-P", bootstrap, str(sp), *script_args],
-                              cwd=str(wd.root), env=env, capture_output=True, text=True,
-                              errors="replace")
+    try:
+        with kernel_active_lock():
+            proc = subprocess.run([sys.executable, "-I", "-P", bootstrap, str(sp), *script_args],
+                                  cwd=str(wd.root), env=env, capture_output=True, text=True,
+                                  errors="replace")
+    except chain.ChainBusy:
+        shutil.rmtree(ipc_dir, ignore_errors=True)
+        raise DdaError("dda kernel does not start: a kernel run is already active "
+                       "(or a baseline install is in progress) (§10.1a)") from None
     dt = round(time.time() - t0, 3)
     # The status file is child-writable: user code runs in the same
     # process as the bootstrap and inherits the IPC env vars, so it can
@@ -1058,7 +1086,7 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
 
 __all__ = ["BASELINE", "BASELINE_LOCK", "DIST_NAMES", "dist_name", "ENFORCED_WRAPPER_PREFIXES",
            "wrapper_gap", "wrapper_gaps", "network_policy_for", "record_network_policy",
-           "reference_kernel_record", "kernel_active_lock", "HEADER_FIELDS",
+           "kernel_record_path", "reference_kernel_record", "kernel_active_lock", "HEADER_FIELDS",
            "VARIANT_LABELS", "variant_key", "registrations", "find_registration", "frozen_hash", "run_entries",
            "locked_variant_id", "register_variant", "mark_locked", "do_meta", "do_run", "baseline_versions",
            "baseline_lock_entries", "baseline_lock", "preflight_error", "baseline_report",

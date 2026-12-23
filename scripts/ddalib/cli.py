@@ -368,14 +368,15 @@ def _with_deviations(wd, text: str) -> str:
     from . import deviations as _deviations
     entries = _deviations.lines(wd)
     body = "\n".join(entries) if entries else "None."
-    section = "## What the run did on its own\n\n" + body + "\n"
-    lines = text.split("\n")
-    for i, line in enumerate(lines):
-        if re.match(r"^#{2,3}\s+.*provenance", line, re.IGNORECASE):
-            head = "\n".join(lines[:i]).rstrip()
-            tail = "\n".join(lines[i:])
-            return (head + "\n\n" if head else "") + section + "\n" + tail
-    return text.rstrip() + "\n\n" + section
+    eol = footer._eol(text)
+    section = ("## What the run did on its own\n\n" + body + "\n").replace("\n", eol)
+    span = footer._provenance_span(text)
+    if span is None:
+        return text + ("" if not text or text.endswith(("\n", "\r")) else eol) + eol + section
+    i = span[0]
+    head, tail = text[:i], text[i:]
+    gap = "" if not head or head.endswith(("\n", "\r")) else eol
+    return head + gap + section + eol + tail
 
 
 def cmd_gitcheck(args) -> int:
@@ -956,6 +957,9 @@ def main(argv=None) -> int:
     except DdaError as exc:
         print(f"dda: {exc}", file=sys.stderr)
         return exc.code
+    except chain.ChainBusy as exc:
+        print(f"dda: {exc}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         return 130
 

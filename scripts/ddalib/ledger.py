@@ -1290,8 +1290,8 @@ def gate_g6(wd: Workdir) -> tuple[bool, str, dict]:
         elif freezes.get(vid) and r.get("body_hash") != freezes.get(vid):
             problems.append(f"variant {vid!r} ran body {str(r.get('body_hash'))[:12]} after freezing "
                             f"{str(freezes.get(vid))[:12]}")
-        kp = wd.analysis / str(r.get("kernel") or "")
-        if not kp.is_file():
+        kp = _kernel.kernel_record_path(wd, r)
+        if kp is None or not kp.is_file():
             problems.append(f"run {r.get('run_id')} of variant {vid!r} has no kernel record")
             continue
         # The `run` entry hash-binds its kernel record: a hand-edited

@@ -882,6 +882,8 @@ def wrap_polars(mod, ctx: Ctx) -> str:
                             "DataFrame.write_json", "DataFrame.write_avro", "DataFrame.write_excel",
                             "LazyFrame.sink_csv", "LazyFrame.sink_parquet", "LazyFrame.sink_ipc",
                             "LazyFrame.sink_ndjson"), ctx, "polars")
+    if n == 0:
+        return "detect-only (no entry points wrapped)"
     return f"enforced ({n} entry points)"
 
 
@@ -899,6 +901,8 @@ def wrap_pyarrow(mod, ctx: Ctx) -> str:
     n += _wrap_writer(mod, ("dataset.write_dataset", "csv.write_csv", "feather.write_feather",
                            "ipc.new_file"), ctx, "pyarrow")
     n += _wrap_pyarrow_fs(mod, ctx)
+    if n == 0:
+        return "detect-only (no entry points wrapped)"
     return f"enforced ({n} entry points)"
 
 
