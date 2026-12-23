@@ -259,6 +259,9 @@ class BaselineTests(unittest.TestCase):
         (d / "pyarrow.py").write_text(
             "def __getattr__(name):\n    raise RuntimeError('broken wrap in check-baseline')\n",
             encoding="utf-8")
+        # A same-second rewrite with equal size leaves a stale .pyc in __pycache__;
+        # drop it so the second preflight actually imports the broken stub.
+        shutil.rmtree(d / "__pycache__", ignore_errors=True)
         rep2 = kernel.baseline_report()
         self.assertEqual(rep2["missing"], [])
         self.assertTrue(rep2["wrappers"]["pyarrow"].startswith("detect-only"), rep2["wrappers"])
