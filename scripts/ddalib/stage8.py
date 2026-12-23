@@ -879,6 +879,7 @@ def do_verify(wd: Workdir) -> dict:
     # Snapshot integrity + live drift, per alias.
     alias_recs: dict[str, dict] = {}
     overlay: dict[str, str] = {}
+    overlay_sources: dict[str, str] = {}
     drift_any = False
     for alias in sorted(comp.aliases):
         prec = (prof.get("aliases") or {}).get(alias)
@@ -927,7 +928,6 @@ def do_verify(wd: Workdir) -> dict:
                              "combined": prec.get("combined"),
                              "drift": (f"live files changed since snapshot: {', '.join(sorted(drifts))}"
                                        if drifts else None)}
-        overlay_sources: dict[str, str] = {}
         for live in files:
             key = canonical_key(str(live))
             prev = overlay_sources.get(key)
