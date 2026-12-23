@@ -263,10 +263,27 @@ class TestFooterLineEndings(HolesSetup):
         self.assertEqual(footer.remove_footer(doc),
                          "# A\r\n\r\nbody\r\n\r\n## Addendum\r\n\r\nkeep  \r\n")
 
+    def test_replace_footer_keeps_prefix_blank_lines_verbatim(self):
+        from ddalib import footer
+        tail = "## Tail\r\nKept  \r\n"
+        new = "## Provenance\n- new: yes\n"
+        for pre in ("# Answer\r\n\r\n\r\n", "# Answer\r\n"):
+            doc = pre + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+            out = footer.replace_footer(doc, new)
+            self.assertEqual(
+                out, pre + "## Provenance\r\n- new: yes\r\n\r\n" + tail, repr(pre))
+
+    def test_remove_footer_keeps_prefix_blank_lines_verbatim(self):
+        from ddalib import footer
+        tail = "## Tail\r\nKept  \r\n"
+        for pre in ("# Answer\r\n\r\n\r\n", "# Answer\r\n"):
+            doc = pre + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+            self.assertEqual(footer.remove_footer(doc), pre + tail, repr(pre))
+
     def test_report_restamp_preserves_crlf_answer_and_trailing_section_bytes(self):
         from ddalib import footer
         self.lock()
-        head = b"# Answer\r\n\r\nObserved.\r\n\r\n"
+        head = b"# Answer\r\n\r\nObserved.\r\n\r\n\r\n"
         tail = b"## Addendum\r\n\r\nkeep  \r\n"
         stale = footer.skeleton(self.wd, short=True)
         base = (head + b"## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail).decode("utf-8")

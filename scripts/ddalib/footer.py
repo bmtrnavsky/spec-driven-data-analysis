@@ -110,20 +110,14 @@ def remove_footer(text: str) -> str:
     if span is None:
         return text
     i, j = span
-    before, after = text[:i], text[j:]
-    if not before.strip():
-        return after
-    eol = _eol(text)
-    if not after:
-        return before.rstrip("\r\n") + eol
-    return before.rstrip("\r\n") + eol * 2 + after
+    return text[:i] + text[j:]
 
 
 def replace_footer(text: str, new_footer: str) -> str:
     """Replace only the Provenance section (heading up to the next H1/H2
-    heading) with `new_footer`, leaving every byte after it in place
-    byte-for-byte; the new footer takes the document's own line ending.
-    Appends `new_footer` when no Provenance section exists."""
+    heading) with `new_footer`, leaving every byte before and after it in
+    place byte-for-byte (EOLs included); the new footer takes the document's
+    own line ending. Appends `new_footer` when no Provenance section exists."""
     eol = _eol(text)
     new = new_footer.replace("\r\n", "\n").replace("\n", eol).rstrip("\r\n")
     span = _provenance_span(text)
@@ -131,11 +125,9 @@ def replace_footer(text: str, new_footer: str) -> str:
         base = text.rstrip("\r\n")
         return (base + eol * 2 + new + eol) if base else new + eol
     i, j = span
-    before, after = text[:i].rstrip("\r\n"), text[j:]
-    head = (before + eol * 2 + new + eol) if before else new + eol
-    if not after:
-        return head
-    return head + eol + after
+    after = text[j:]
+    sep = eol if not after else eol * 2
+    return text[:i] + new + sep + after
 
 
 def extract(text: str) -> dict[str, str] | None:
