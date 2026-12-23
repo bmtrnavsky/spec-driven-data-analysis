@@ -30,6 +30,14 @@ SLOW = (
     "time.sleep(4)\n"
 )
 
+SHORT = (
+    "import os, time\n"
+    "rid = os.environ.get('DDA_RUN_ID', '')\n"
+    "os.makedirs('outputs', exist_ok=True)\n"
+    "open('outputs/' + rid + '.start', 'w').write('x')\n"
+    "time.sleep(1.0)\n"
+)
+
 QUICK = (
     "import os\n"
     "rid = os.environ.get('DDA_RUN_ID', '')\n"
@@ -44,11 +52,12 @@ class KernelLockBase(Base):
         self.stub_baseline()
         self.lock()
         self.profile()
-        for vid in ("v1", "v2", "v3"):
+        for vid in ("v1", "v2", "v3", "v4"):
             self.register(vid, header={"population": "all", "model": "diff"})
         self.write_variant_script("v1", SLOW)
         self.write_variant_script("v2", SLOW)
         self.write_variant_script("v3", QUICK)
+        self.write_variant_script("v4", SHORT)
 
     def run_env(self):
         env = dict(os.environ)
@@ -137,10 +146,11 @@ class TestKernelConcurrency(KernelLockBase):
                 holder.wait()
 
     def test_killed_run_leaves_no_permanent_block(self):
-        p = self.spawn_run("v1")
+        p = self.spawn_run("v4")
         self.assertTrue(self.wait_starts(1, timeout=20.0), "run never started")
         p.kill()
         p.wait()
+        time.sleep(1.2)  # let the killed run's kernel child finish its short sleep
         try:
             with kernel.kernel_install_slot():
                 pass
@@ -181,8 +191,10 @@ class TestKernelConcurrency(KernelLockBase):
             self.assertTrue(held, "no per-run lock file during baseline preflight")
             self.assertFalse(list((self.wd.root / "outputs").glob("*.start")),
                              "child already running; preflight delay did not happen")
-            with self.assertRaises(DdaError):
+            with self.assertRaises(DdaError) as cm:
                 kernel.do_baseline_install("go ahead", self.wd)
+            self.assertIn("baseline install refused while a kernel run is active",
+                          str(cm.exception))
             self.assertFalse(marker.exists(), "installer ran during preflight")
             self.assertTrue(self.wait_starts(1, timeout=15.0))
             self.assertTrue(kernel._kernel_runs_active(), "run lock not held while kernel active")

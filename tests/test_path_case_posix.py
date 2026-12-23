@@ -42,7 +42,47 @@ class TestSnapshotPathCase(unittest.TestCase):
         self.assertEqual(got, canonical_path(raw / "Orders.csv"))
         self.assertTrue(Path(got).is_file(), f"lower-cased/linked path does not exist: {got}")
         # matching.canon itself must stay lower-cased for the security guards.
-        self.assertEqual(canon(str(src), str(self.wd.root)), str(src).replace("\\", "/").lower())
+        guard = canon(str(src), str(self.wd.root))
+        self.assertIsNotNone(guard)
+        self.assertEqual(guard, guard.lower())
+
+    def test_overlay_target_matches_through_mixed_case_symlink(self):
+        from types import SimpleNamespace
+        from ddalib import kernel_bootstrap
+        from ddalib.layout import canonical_key
+        raw = self.tmp / "RawData"
+        raw.mkdir()
+        Orders = raw / "Orders.csv"
+        Orders.write_text("id,amount\n1,10\n", encoding="utf-8")
+        link = self.tmp / "LinkedRaw"
+        try:
+            os.symlink(raw, link, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks are not permitted for this account")
+        snap = self.tmp / "SnapData" / "Orders.csv"
+        snap.parent.mkdir(parents=True)
+        snap.write_text("snap", encoding="utf-8")
+        # Profile stores the resolved live path; the child resolves its spelled
+        # target before lowering, so both keys agree across the link.
+        overlay = {canonical_key(canonical_path(Orders)): canonical_path(snap)}
+        got = kernel_bootstrap.overlay_target(SimpleNamespace(overlay=overlay), str(link / "Orders.csv"))
+        self.assertEqual(got, canonical_path(snap))
+
+    def test_symlink_escape_still_refused(self):
+        import hashlib
+        outside = self.tmp / "Outside.csv"
+        outside.write_text("secret", encoding="utf-8")
+        derived = self.wd.root / "derived"
+        derived.mkdir()
+        try:
+            os.symlink(outside, derived / "escape.csv")
+        except OSError:
+            self.skipTest("symlinks are not permitted for this account")
+        digest = hashlib.sha256(outside.read_bytes()).hexdigest()
+        res = stage8.run_eval_checks(
+            self.wd, [{"case": "c1", "check": {"file": "derived/escape.csv", "sha256": digest}}])
+        self.assertEqual(res[0]["status"], "fail")
+        self.assertIn("resolves outside", res[0]["note"])
 
 
 if __name__ == "__main__":
