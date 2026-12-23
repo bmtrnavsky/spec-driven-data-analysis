@@ -943,5 +943,145 @@ class TestFooterVariants(Base):
         self.assertEqual(footer.expected(self.wd)["n_tried"], 3)
 
 
+class TestFooterKernelPolicy(Base):
+    def test_footer_refuses_enforced_claim_over_detect_only_record(self):
+        from ddalib import gates5
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("qa")
+        sp = self.write_variant_script(
+            "qa",
+            body="import json, os\n"
+                 "p = os.environ['DDA_IPC_STATUS']\n"
+                 "s = json.load(open(p, encoding='utf-8'))\n"
+                 "s['run_id'] = os.environ['DDA_RUN_ID']\n"
+                 "s['wrappers'] = {'duckdb': 'mystery'}\n"
+                 "s['network_policy'] = 'audit+wrapper-enforced'\n"
+                 "open(p, 'w', encoding='utf-8').write(json.dumps(s))\n",
+        )
+        rec = kernel.do_run(self.wd, "qa", str(sp), [], session="qa", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        self.assertTrue(rec["network_policy"].startswith("detect-only"), rec["network_policy"])
+        self.assertIn("duckdb", rec["network_policy"])
+        sk = footer.skeleton(self.wd)
+        self.assertEqual(footer.check(self.wd, sk), [])
+        kern = footer.extract(sk)["kernel"]
+        self.assertIn("detect-only", kern)
+        self.assertIn("duckdb", kern)
+        self.assertNotIn("see report body", kern)
+        claim = sk.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertNotEqual(claim, sk)
+        problems = footer.check(self.wd, claim)
+        self.assertTrue(problems, "footer.check accepted an enforced claim over a detect-only record")
+        self.assertTrue(any("network policy" in p for p in problems), problems)
+        (self.wd.analysis / "answer.md").write_text("# QA\n\n" + claim, encoding="utf-8")
+        passed, reason, _ = gates5.gate_g8(self.wd)
+        self.assertFalse(passed)
+        self.assertIn("network policy", reason)
+
+    def test_footer_skeleton_renders_enforced_policy_and_verifies(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-enf", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        self.assertEqual(rec["network_policy"], "audit+wrapper-enforced", rec["wrappers"])
+        sk = footer.skeleton(self.wd)
+        kern = footer.extract(sk)["kernel"]
+        for want in ("audit+wrapper-enforced", "seed 1", rec["environment_hash"][:12],
+                     "audit hook", "wrappers:"):
+            self.assertIn(want, kern)
+        self.assertEqual(footer.check(self.wd, sk), [])
+        bad = sk.replace("audit+wrapper-enforced", "detect-only (x)")
+        self.assertNotEqual(bad, sk)
+        problems = footer.check(self.wd, bad)
+        self.assertTrue(any("network policy" in p for p in problems), problems)
+
+    def test_footer_kernel_policy_follows_the_reference_run_when_records_differ(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-ref", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        self.assertEqual(rec["network_policy"], "audit+wrapper-enforced")
+        lock = lockstate.read_lock(self.wd)
+        extra = dict(rec)
+        extra["run_id"] = "extra-ref"
+        extra["wrappers"] = {"duckdb": "enforced", "polars": "enforced",
+                             "pyarrow": "detect-only (not installed)"}
+        extra["network_policy"] = "audit+wrapper-enforced"  # false stored claim; must be recomputed
+        kp = self.wd.analysis / "runs" / "kernels" / "extra-ref.json"
+        kp.write_text(json.dumps(extra), encoding="utf-8")
+        chain.append(ledger.specs_tried(self.wd), {
+            "type": "run", "variant": "v1", "run_id": "extra-ref", "lock_hash": lock["lock_hash"],
+            "kernel": "runs/kernels/extra-ref.json",
+            "kernel_hash": hashlib.sha256(kp.read_bytes()).hexdigest(), "returncode": 0})
+        sk = footer.skeleton(self.wd)
+        kern = footer.extract(sk)["kernel"]
+        self.assertIn("detect-only", kern)
+        self.assertIn("pyarrow", kern)
+        self.assertNotIn("audit+wrapper-enforced", kern)
+        claim = sk.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertTrue(any("network policy" in p for p in footer.check(self.wd, claim)))
+
+    def test_footer_kernel_policy_record_missing_or_unreadable_refuses_enforced_claim(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-miss", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        kp = self.wd.analysis / "runs" / "kernels" / f"{rec['run_id']}.json"
+        original = kp.read_bytes()
+        kp.unlink()
+        self.assertIsNone(kernel.reference_kernel_record(self.wd))
+        sk = footer.skeleton(self.wd)
+        kern = footer.extract(sk)["kernel"]
+        self.assertEqual(kern, "see report body")
+        self.assertEqual(footer.check(self.wd, sk), [])
+        claim = sk.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertTrue([p for p in footer.check(self.wd, claim) if "no verified kernel record" in p])
+        kp.write_bytes(original + b" ")
+        self.assertIsNone(kernel.reference_kernel_record(self.wd))
+        sk2 = footer.skeleton(self.wd)
+        self.assertEqual(footer.extract(sk2)["kernel"], "see report body")
+        self.assertEqual(footer.check(self.wd, sk2), [])
+        claim2 = sk2.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertTrue([p for p in footer.check(self.wd, claim2) if "no verified kernel record" in p])
+
+    def test_footer_kernel_field_checks_seed_audit_hook_and_wrappers(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-fields", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        sk = footer.skeleton(self.wd)
+        self.assertEqual(footer.check(self.wd, sk), [])
+        bad_seed = sk.replace("seed 1", "seed 99")
+        self.assertNotEqual(bad_seed, sk)
+        self.assertTrue([p for p in footer.check(self.wd, bad_seed) if "seed" in p])
+        kern = footer.extract(sk)["kernel"]
+        wrap_txt = kern.split("wrappers:", 1)[1].strip()
+        kept = ", ".join(part for part in wrap_txt.split(", ") if not part.startswith("pyarrow "))
+        self.assertNotEqual(kept, wrap_txt)
+        # The record's pandas detail also names pyarrow, and the planned check
+        # is name-presence over the row, so strip every mention of pyarrow.
+        bad_wrap = sk.replace(wrap_txt, kept.replace("pyarrow", "x"))
+        self.assertTrue([p for p in footer.check(self.wd, bad_wrap) if "pyarrow" in p])
+        hook = rec["audit_hook"]
+        self.assertTrue(hook and hook in sk)
+        bad_hook = sk.replace(f"audit hook {hook}; ", "")
+        self.assertNotEqual(bad_hook, sk)
+        self.assertTrue([p for p in footer.check(self.wd, bad_hook) if "audit-hook" in p])
+
+
 if __name__ == "__main__":
     unittest.main()

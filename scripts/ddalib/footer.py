@@ -69,68 +69,82 @@ _PLACEHOLDER = re.compile(r"^(?:|-|—|\?|tbd|todo|n/?a\??|xxx|<[^>]*>)$", re.IG
 _FIELD_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?([A-Za-z][A-Za-z /]+?)(?::\*\*|\*\*:|:)\s*(.*)$")
 _PROVENANCE_HEADING_RE = re.compile(r"^#{2,3}\s+.*provenance", re.IGNORECASE)
 _NEXT_SECTION_RE = re.compile(r"^#{1,2}\s")
+_EOL_RE = re.compile(r"\r\n|\n|\r")
 
 
-def _provenance_span(lines: list[str]) -> tuple[int, int] | None:
-    """Return (start, end) line slice for the Provenance section: from its
-    heading up to (not including) the next Markdown H1/H2 heading, or EOF."""
-    start = None
-    for i, line in enumerate(lines):
-        if _PROVENANCE_HEADING_RE.match(line):
-            start = i
-            break
+def _lines(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, content) per line; end includes the line's EOL. Content has
+    no EOL, so ^-anchored section regexes match CRLF text while offsets stay raw."""
+    out, pos = [], 0
+    while pos < len(text):
+        m = _EOL_RE.search(text, pos)
+        stop = m.start() if m else len(text)
+        end = m.end() if m else len(text)
+        out.append((pos, end, text[pos:stop]))
+        pos = end
+    return out
+
+
+def _provenance_span(text: str) -> tuple[int, int] | None:
+    """(start, end) character offsets of the Provenance section: from its
+    heading line up to the next Markdown H1/H2 heading line, or EOF."""
+    lines = _lines(text)
+    start = next((k for k, (_, _, line) in enumerate(lines)
+                  if _PROVENANCE_HEADING_RE.match(line)), None)
     if start is None:
         return None
-    for j in range(start + 1, len(lines)):
-        if _NEXT_SECTION_RE.match(lines[j]):
-            return start, j
-    return start, len(lines)
+    for k in range(start + 1, len(lines)):
+        if _NEXT_SECTION_RE.match(lines[k][2]):
+            return lines[start][0], lines[k][0]
+    return lines[start][0], len(text)
+
+
+def _eol(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
 
 
 def remove_footer(text: str) -> str:
-    """Cut only the Provenance section (heading up to the next H1/H2
-    heading), leaving any content after it untouched."""
-    lines = text.replace("\r\n", "\n").split("\n")
-    span = _provenance_span(lines)
+    """Cut only the Provenance section (heading up to the next H1/H2 heading),
+    leaving every byte before and after it untouched (EOLs included)."""
+    span = _provenance_span(text)
     if span is None:
         return text
     i, j = span
-    before = "\n".join(lines[:i])
-    if j >= len(lines):
-        return before
-    after = "\n".join(lines[j:])
+    before, after = text[:i], text[j:]
     if not before.strip():
         return after
-    return before.rstrip("\n") + "\n\n" + after
+    eol = _eol(text)
+    if not after:
+        return before.rstrip("\r\n") + eol
+    return before.rstrip("\r\n") + eol * 2 + after
 
 
 def replace_footer(text: str, new_footer: str) -> str:
     """Replace only the Provenance section (heading up to the next H1/H2
-    heading) with `new_footer`, leaving any content after it in place
-    byte-for-byte. Appends `new_footer` when no Provenance section exists."""
-    norm = text.replace("\r\n", "\n")
-    lines = norm.split("\n")
-    span = _provenance_span(lines)
+    heading) with `new_footer`, leaving every byte after it in place
+    byte-for-byte; the new footer takes the document's own line ending.
+    Appends `new_footer` when no Provenance section exists."""
+    eol = _eol(text)
+    new = new_footer.replace("\r\n", "\n").replace("\n", eol).rstrip("\r\n")
+    span = _provenance_span(text)
     if span is None:
-        base = norm.rstrip()
-        return (base + "\n\n" + new_footer) if base else new_footer
+        base = text.rstrip("\r\n")
+        return (base + eol * 2 + new + eol) if base else new + eol
     i, j = span
-    before = "\n".join(lines[:i]).rstrip()
-    head = (before + "\n\n" + new_footer) if before else new_footer
-    if j >= len(lines):
+    before, after = text[:i].rstrip("\r\n"), text[j:]
+    head = (before + eol * 2 + new + eol) if before else new + eol
+    if not after:
         return head
-    after = "\n".join(lines[j:])
-    return head.rstrip("\n") + "\n\n" + after
+    return head + eol + after
 
 
 def extract(text: str) -> dict[str, str] | None:
-    lines = text.replace("\r\n", "\n").split("\n")
-    span = _provenance_span(lines)
+    span = _provenance_span(text)
     if span is None:
         return None
-    start, end = span
+    body = text[span[0]:span[1]].replace("\r\n", "\n").replace("\r", "\n")
     fields: dict[str, str] = {}
-    for line in lines[start + 1:end]:
+    for line in body.split("\n")[1:]:
         m = _FIELD_RE.match(line)
         if m:
             fields[m.group(1).strip().lower()] = m.group(2).strip()
@@ -143,6 +157,14 @@ def _locked_variant(wd: Workdir) -> str:
         return _kernel.locked_variant_id(wd) or ""
     except Exception:
         return ""
+
+
+def _kernel_record(wd: Workdir) -> dict | None:
+    try:
+        from . import kernel as _kernel
+        return _kernel.reference_kernel_record(wd)
+    except Exception:
+        return None
 
 
 def _hook_faults(wd: Workdir) -> list[str]:
@@ -200,6 +222,7 @@ def expected(wd: Workdir) -> dict | None:
         "config_approval": cfg_status.get("state"), "config_hash": cfg_status.get("config_hash") or "",
         "approver_names": cfg_status.get("approver_names") or [],
         "locked_variant": _locked_variant(wd),
+        "kernel_record": _kernel_record(wd),
         "hook_faults": _hook_faults(wd),
         "chain_problems": _chain_problems(wd),
         "deviations": _deviations(wd),
@@ -226,6 +249,44 @@ def _claimed_label(value: str) -> str | None:
     v = value.lower()
     found = [l for l in lockstate.LABELS if l in v]
     return max(found, key=len) if found else None
+
+
+def _kernel_problems(value: str, rec: dict | None) -> list[str]:
+    """Value-check the Kernel row against the kernel record (§8, §10.1b)."""
+    from . import kernel as _kernel
+    low = value.lower()
+    claims_enforced = "audit+wrapper-enforced" in low
+    if not rec:
+        return (["footer kernel claims audit+wrapper-enforced but no verified kernel record backs it"]
+                if claims_enforced else [])
+    policy = _kernel.record_network_policy(rec)
+    problems: list[str] = []
+    trusted = rec.get("status_trusted") is True
+    if policy == "audit+wrapper-enforced":
+        if not claims_enforced:
+            problems.append("footer kernel network policy wrong (expected 'audit+wrapper-enforced')")
+    else:
+        if claims_enforced or "detect-only" not in low:
+            problems.append(f"footer kernel network policy wrong (expected {policy[:160]})")
+        if trusted:
+            for lib, _detail in _kernel.wrapper_gaps(rec.get("wrappers")):
+                if lib.lower() not in low:
+                    problems.append(f"footer kernel network policy omits unenforced library {lib!r}")
+    env = str(rec.get("environment_hash") or "").lower()
+    if env and env[:12] not in low:
+        problems.append(f"footer kernel omits the environment hash (expected {env[:12]})")
+    seed = rec.get("seed")
+    if isinstance(seed, int) and not isinstance(seed, bool) and not re.search(rf"\bseed\s+{seed}\b", low):
+        problems.append(f"footer kernel omits the seed (expected seed {seed})")
+    hook = rec.get("audit_hook")
+    if isinstance(hook, str) and hook and hook.lower() not in low:
+        problems.append(f"footer kernel omits the audit-hook status (expected {hook[:60]!r})")
+    wrappers = rec.get("wrappers")
+    if trusted and isinstance(wrappers, dict):
+        for lib in sorted(wrappers):
+            if str(lib).lower() not in low:
+                problems.append(f"footer kernel omits wrapper status for {lib!r}")
+    return problems
 
 
 def check(wd: Workdir, text: str, short: bool = False) -> list[str]:
@@ -355,6 +416,8 @@ def check(wd: Workdir, text: str, short: bool = False) -> list[str]:
         if envs and not any(e in g("kernel").lower() for e in envs):
             problems.append(f"footer kernel omits the replay environment hash "
                             f"(expected one of {', '.join(sorted(envs))})")
+    if g("kernel"):
+        problems.extend(_kernel_problems(g("kernel"), exp.get("kernel_record")))
     if ver and g("reproduce"):
         rl = g("reproduce").lower()
         if str(ver.get("variant", "")).lower() not in rl:
@@ -388,6 +451,18 @@ def skeleton(wd: Workdir, short: bool = False) -> str:
     kernel_default = "see report body"
     reproduce_default = "see report body"
     evals_default = "none"
+
+    def _kernel_bits(rec: dict) -> str:
+        from . import kernel as _kernel
+        trusted = rec.get("status_trusted") is True
+        wrappers = rec.get("wrappers")
+        wrap_txt = (", ".join(f"{k} {v}" for k, v in sorted(wrappers.items()))
+                    if trusted and isinstance(wrappers, dict) else str(wrappers))
+        return (f"env {str(rec.get('environment_hash') or '')[:12]}; seed {rec.get('seed')}; "
+                f"audit hook {rec.get('audit_hook')}; "
+                f"network policy: {_kernel.record_network_policy(rec)}; wrappers: {wrap_txt}")
+
+    krec = exp.get("kernel_record")
     prof = exp.get("profile")
     if prof and not short:
         bits = []
@@ -405,12 +480,15 @@ def skeleton(wd: Workdir, short: bool = False) -> str:
     if ver and not short:
         envs = sorted({(rp.get("env_hash") or "")[:12] for rp in ver.get("replays", []) if rp.get("env_hash")})
         kernel_default = (f"fresh-kernel double replay of locked variant {ver.get('variant')!r} "
-                          f"(env {', '.join(envs)}; {ver.get('stdout_note', '')})".rstrip())
+                          f"(env {', '.join(envs)}; {ver.get('stdout_note', '')}; "
+                          f"{_kernel_bits(krec) if krec else 'see report body'})".rstrip())
         reproduce_default = (f"locked variant `{ver.get('variant')}` — rerun `dda verify` "
                              "in this workdir (fresh kernel against the profile snapshot)")
         evals_default = f"{ver.get('evals_matched', 0)} matched, {ver.get('evals_passed', 0)} passed (see verify.md)"
     elif exp.get("n_eval_cases") and not short:
         evals_default = f"{exp['n_eval_cases']} matched (run `dda verify` to execute checks)"
+    if krec and not short and not ver:
+        kernel_default = _kernel_bits(krec)
     try:
         from . import approvals as _approvals_channels
         recorded = [f"{v['kind']} {(v.get('digest') or '')[:12]}: chat yes from "

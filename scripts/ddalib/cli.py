@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, approvals, binding, chain, doctor, footer, kernel, ledger, lockhash, lockstate, review
-from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, dda_home, read_text_lf
+from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, dda_home, read_text_lf, read_text_raw
 
 EXIT_NOT_IMPLEMENTED = 3
 # A gate failure that is MAJOR (§7.2): stop and ask the user. 3 and 4 are taken
@@ -311,13 +311,13 @@ def cmd_report(args) -> int:
     body = wd.analysis / "answer.md"
     if not body.is_file():
         raise DdaError("no .analysis/answer.md to assemble the report from")
-    text = read_text_lf(body)
+    text = read_text_raw(body)
     if footer.extract(text) is None:
         # No provenance section yet: append a fresh full skeleton.
         sk = footer.skeleton(wd)
         if not sk:
             raise DdaError("no lock footer available")
-        text = text.rstrip() + "\n\n" + sk
+        text = footer.replace_footer(text, sk)
         problems = footer.check(wd, text)
         if problems:
             raise DdaError("report: footer does not verify: " + "; ".join(problems[:5]))
@@ -343,7 +343,7 @@ def cmd_report(args) -> int:
     # exists — must see the current lock, never a stamp left from before an
     # amendment.
     try:
-        stamped = read_text_lf(body)
+        stamped = read_text_raw(body)
     except DdaError:
         stamped = ""
     if stamped and (footer.extract(stamped) is None or footer.is_short_footer(stamped)):
@@ -355,10 +355,10 @@ def cmd_report(args) -> int:
                 raise DdaError("report: cannot stamp a current glance footer on answer.md: "
                                + "; ".join(problems[:5]))
             if candidate != stamped:
-                body.write_text(candidate, encoding="utf-8")
+                body.write_text(candidate, encoding="utf-8", newline="")
     out = repdir / (slug + ".md")
     text = _with_deviations(wd, text)
-    out.write_text(text, encoding="utf-8")
+    out.write_text(text, encoding="utf-8", newline="")
     print(f"report: wrote {out}")
     return 0
 

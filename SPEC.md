@@ -921,6 +921,14 @@ missing hook config into a stop on the first `dda status`.
 All fields are required and **value-checked** by `dda footer --check`.
 An empty or wrong field fails G8 and is blocked by `footercheck`.
 
+`dda footer --check` recomputes the Kernel row from the hash-bound kernel record of the
+reported run — the latest successful run of the locked variant under the current lock (the
+latest successful run under the current lock when no variant is locked): environment hash,
+seed, audit-hook status, wrapper states, and network policy classified from the record's
+`wrappers` and `status_trusted` by the §10.1b rule. A footer that claims
+`audit+wrapper-enforced` while that record shows any gap, or while the record is missing,
+unreadable, or not hash-bound, fails.
+
 | Field | Checked against |
 |---|---|
 | Question and tier/rung; tier confirmed by (agent / your recorded yes) | spec, approvals |
@@ -942,7 +950,7 @@ An empty or wrong field fails G8 and is blocked by `footercheck`.
 Glance rung: a short footer (lock hash, lock label, sources, pins, N
 tried, review) in chat and in `answer.md`. Only `answer.md` is checked.
 
-Re-running `dda report` over an existing `answer.md` is idempotent. A short footer there is `dda report`'s own stamp - current, or stale after an amendment: it is restamped from the current lock (lock hash, lock label, sources, pins, variants, review), never refused. Only the Provenance section is replaced - from its heading up to the next Markdown H1/H2 heading; any content after the stamp stays in place. A full footer that fails value verification is forged or tampered: refused with the failing fields named, and the file left unchanged.
+Re-running `dda report` over an existing `answer.md` is idempotent. A short footer there is `dda report`'s own stamp - current, or stale after an amendment: it is restamped from the current lock (lock hash, lock label, sources, pins, variants, review), never refused. Only the Provenance section is replaced - from its heading up to the next Markdown H1/H2 heading; bytes outside that section, before or after, stay unchanged, line endings included (the replacement footer takes the document's own line ending). A full footer that fails value verification is forged or tampered: refused with the failing fields named, and the file left unchanged.
 
 ## 9. Correction evals
 
@@ -1019,10 +1027,14 @@ isolated environment always carries the full data stack (§10.1a).
   so they get their own controls (§10.1b).
 - On Windows this design has no OS-level read-only mount or firewall.
   Read-only and network-off are enforced by the audit hook, the native
-  lockdown and wrappers (§10.1b), and `rawguard`. The footer reports
-  `network policy: audit+wrapper-enforced` only when phase 0 and the
-  kernel start check both pass; otherwise it reports `network policy:
-  detect-only (runs.log/audit.log)` and names the unenforced path.
+  lockdown and wrappers (§10.1b), and `rawguard`. The footer reports the
+  network policy recomputed from the reported run's kernel record
+  (§10.1b): `network policy: audit+wrapper-enforced` only when every
+  wrapper state in that record is enforced and its child status is
+  trusted; otherwise `network policy: detect-only (unenforced native
+  path: <library>: <reason>, ...)` naming each unenforced library.
+  `dda footer --check` and G8 refuse a footer that claims more than the
+  record shows, or any enforced claim when no verified record exists.
 - Pinned environment (uv lockfile); its hash goes in the footer.
 - Seeded randomness; the seed goes in the footer.
 

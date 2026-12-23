@@ -115,6 +115,45 @@ def network_policy_for(wrappers: object, *, status_trusted: bool = True,
     return "audit+wrapper-enforced"
 
 
+def record_network_policy(record: object) -> str:
+    """Recompute the §10.1b network policy from a kernel record's own fields
+    (`wrappers` + `status_trusted`), never from its stored claim."""
+    rec = record if isinstance(record, dict) else {}
+    trusted = rec.get("status_trusted") is True
+    return network_policy_for(rec.get("wrappers") if trusted else None, status_trusted=trusted)
+
+
+def reference_kernel_record(wd: Workdir) -> dict | None:
+    """The hash-bound kernel record the footer describes (§8): the latest
+    successful run of the locked variant under the current lock, or (no
+    variant locked) the latest successful run under the current lock.
+    None when absent, unreadable, unbound, or not a JSON object."""
+    lock = lockstate.read_lock(wd)
+    if not lock:
+        return None
+    vid = locked_variant_id(wd)
+    runs = [r for r in run_entries(wd, vid) if r.get("returncode") == 0
+            and r.get("lock_hash") == lock["lock_hash"]]
+    if not runs and not vid:
+        runs = [r for r in run_entries(wd) if r.get("returncode") == 0
+                and r.get("lock_hash") == lock["lock_hash"]]
+    if not runs:
+        return None
+    r = runs[-1]
+    kp = wd.analysis / str(r.get("kernel") or "")
+    try:
+        raw = kp.read_bytes()
+    except OSError:
+        return None
+    if not r.get("kernel_hash") or hashlib.sha256(raw).hexdigest() != r.get("kernel_hash"):
+        return None
+    try:
+        rec = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
 def kernel_active_lock() -> "chain.FileLock":
     """Exclusive lock held for the life of a kernel run (§10.1a).
 
@@ -1018,7 +1057,8 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
 
 
 __all__ = ["BASELINE", "BASELINE_LOCK", "DIST_NAMES", "dist_name", "ENFORCED_WRAPPER_PREFIXES",
-           "wrapper_gap", "wrapper_gaps", "network_policy_for", "kernel_active_lock", "HEADER_FIELDS",
+           "wrapper_gap", "wrapper_gaps", "network_policy_for", "record_network_policy",
+           "reference_kernel_record", "kernel_active_lock", "HEADER_FIELDS",
            "VARIANT_LABELS", "variant_key", "registrations", "find_registration", "frozen_hash", "run_entries",
            "locked_variant_id", "register_variant", "mark_locked", "do_meta", "do_run", "baseline_versions",
            "baseline_lock_entries", "baseline_lock", "preflight_error", "baseline_report",

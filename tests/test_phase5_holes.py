@@ -239,6 +239,76 @@ class TestReportLockValidity(HolesSetup):
         self.assertFalse((self.wd.root / "reports" / "t1.md").exists())
 
 
+class TestFooterLineEndings(HolesSetup):
+    def test_replace_footer_preserves_crlf_bytes_outside_provenance(self):
+        from ddalib import footer
+        self.lock()
+        head = "# A\r\n\r\nbody\r\n\r\n"
+        tail = "## Addendum\r\n\r\nkeep  \r\n"
+        doc = head + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+        sk = footer.skeleton(self.wd)
+        out = footer.replace_footer(doc, sk)
+        self.assertTrue(out.startswith(head), repr(out[:60]))
+        self.assertTrue(out.endswith(tail), repr(out[-60:]))
+        self.assertEqual(footer.extract(out), footer.extract(sk))
+        section = out[out.index("## Provenance"):out.index("## Addendum")]
+        self.assertIn("\r\n", section)
+        self.assertNotIn("\n", section.replace("\r\n", ""), "replacement footer did not use CRLF")
+        self.assertNotIn("\n", out.replace("\r\n", ""), "a lone LF appeared in the CRLF document")
+
+    def test_remove_footer_preserves_crlf_bytes_outside_provenance(self):
+        from ddalib import footer
+        doc = ("# A\r\n\r\nbody\r\n\r\n## Provenance\r\n- lock hash: 000000000000\r\n\r\n"
+               "## Addendum\r\n\r\nkeep  \r\n")
+        self.assertEqual(footer.remove_footer(doc),
+                         "# A\r\n\r\nbody\r\n\r\n## Addendum\r\n\r\nkeep  \r\n")
+
+    def test_report_restamp_preserves_crlf_answer_and_trailing_section_bytes(self):
+        from ddalib import footer
+        self.lock()
+        head = b"# Answer\r\n\r\nObserved.\r\n\r\n"
+        tail = b"## Addendum\r\n\r\nkeep  \r\n"
+        stale = footer.skeleton(self.wd, short=True)
+        base = (head + b"## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail).decode("utf-8")
+        doc = footer.replace_footer(base, stale)
+        answer = self.wd.analysis / "answer.md"
+        answer.write_bytes(doc.encode("utf-8"))
+        self.wd.spec_path.write_text(
+            self.wd.spec_path.read_text(encoding="utf-8").replace(
+                "## Prior exposure\nnone known", "## Prior exposure\nseen in a pilot"),
+            encoding="utf-8")
+        rc, out = self.cli("lock", "--amend", "prior exposure changed")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.cli("report", "--slug", "crlf")
+        self.assertEqual(rc, 0, f"report failed over a CRLF answer: {out}")
+        first = answer.read_bytes()
+        self.assertTrue(first.startswith(head), repr(first[:60]))
+        self.assertTrue(first.endswith(tail), repr(first[-60:]))
+        self.assertNotIn(b"\n", first.replace(b"\r\n", b""), "report rewrote line endings")
+        self.assertEqual(footer.check(self.wd, first.decode("utf-8"), short=True), [])
+        rc, out = self.cli("report", "--slug", "crlf")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(answer.read_bytes(), first, "second report changed answer.md")
+
+    def test_refused_forged_full_footer_leaves_crlf_file_byte_identical(self):
+        from ddalib import footer
+        self.lock()
+        full = footer.skeleton(self.wd)
+        old_hash = footer.extract(full)["lock hash"]
+        forged = full.replace(old_hash, "0" * 12 if old_hash != "0" * 12 else "f" * 12)
+        self.assertNotEqual(forged, full)
+        doc = (b"# Answer\r\n\r\nObserved.\r\n\r\n" + forged.replace("\n", "\r\n").encode("utf-8")
+               + b"\r\n## Addendum\r\n\r\nUntouched.  \r\n")
+        answer = self.wd.analysis / "answer.md"
+        answer.write_bytes(doc)
+        before = answer.read_bytes()
+        rc, out = self.cli("report", "--slug", "crlf-forged")
+        self.assertNotEqual(rc, 0, f"report accepted a forged full CRLF footer: {out}")
+        self.assertIn("lock hash", out.lower())
+        self.assertEqual(answer.read_bytes(), before)
+        self.assertFalse((self.wd.root / "reports" / "crlf-forged.md").exists())
+
+
 class TestGitcheckHardened(HolesSetup):
     def _stage(self, rel, content="a,b\n1,2\n"):
         p = self.wd.root / rel

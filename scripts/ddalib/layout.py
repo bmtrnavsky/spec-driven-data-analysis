@@ -261,3 +261,9 @@ def load_config(wd: Workdir) -> dict:
 def read_text_lf(path: Path) -> str:
     with open(path, "r", encoding="utf-8", newline="") as fh:
         return fh.read().replace("\r\n", "\n").replace("\r", "\n")
+
+
+def read_text_raw(path: Path) -> str:
+    """Read text with line endings exactly as stored (no newline translation)."""
+    with open(path, "r", encoding="utf-8", newline="") as fh:
+        return fh.read()
