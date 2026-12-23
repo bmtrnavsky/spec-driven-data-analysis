@@ -331,7 +331,13 @@ def overlay_target(ctx, target) -> str | None:
     s = target if isinstance(target, str) else _decode_path(target)
     if not s:
         return None
-    c = canon(s, os.getcwd())
+    if len(s) > 1024:
+        return None
+    from ddalib.layout import canonical_key
+    try:
+        c = canonical_key(s if os.path.isabs(s) else os.path.join(os.getcwd(), s))
+    except (OSError, ValueError):
+        return None
     if not c:
         return None
     for live in sorted(ov, key=len, reverse=True):

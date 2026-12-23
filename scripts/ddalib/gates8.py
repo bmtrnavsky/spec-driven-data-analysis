@@ -349,20 +349,18 @@ f"({len(replays)} found, need 2): the specs-tried ledger is the binding record (
                "`dda run`, then re-run `dda verify` (§10.3)")
         return False, msg, {"lineage_id": lin["lineage_id"]}
     # Overlay binding: the replay overlay must equal the profile snapshot map.
-    from .matching import canon as _canon
+    from .layout import canonical_key
     want_overlay: dict[str, str] = {}
     for alias in comp.aliases:
         prec = (prof.get("aliases") or {}).get(alias) or {}
         if prec.get("kind") == "snapshot":
             sdir = wd.root / (prec.get("snapshot_dir") or "")
             for live, f in (prec.get("files") or {}).items():
-                key = _canon(str(live), str(wd.root))
-                if key is not None:
-                    want_overlay[key] = stage8._canon(wd, str(sdir / (f.get("rel") or "")))
+                want_overlay[canonical_key(str(live))] = stage8._canon(
+                    wd, str(sdir / (f.get("rel") or "")))
             for live_root, snap_root in (prec.get("roots") or {}).items():
-                key = _canon(str(live_root), str(wd.root))
-                if key is not None:
-                    want_overlay.setdefault(key, stage8._canon(wd, str(snap_root)))
+                want_overlay.setdefault(canonical_key(str(live_root)),
+                                        stage8._canon(wd, str(snap_root)))
     for e in replays:
         if (e.get("snapshot_overlay") or {}) != want_overlay:
             msg = ("a replay ran against a different snapshot map than the profile records "

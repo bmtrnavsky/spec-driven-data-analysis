@@ -241,9 +241,12 @@ def kernel_install_slot():
     with kernel_gate_lock():
         lock = kernel_install_lock()
         lock.__enter__()
-        if _kernel_runs_active():
+        try:
+            if _kernel_runs_active():
+                raise chain.ChainBusy("kernel run active")
+        except BaseException:
             lock.__exit__(None, None, None)
-            raise chain.ChainBusy("kernel run active")
+            raise
     try:
         yield lock
     finally:

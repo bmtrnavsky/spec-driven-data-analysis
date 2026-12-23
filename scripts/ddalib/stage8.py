@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .layout import DdaError, Workdir, load_config
+from .layout import DdaError, Workdir, canonical_path, load_config
 from . import lockhash
 from . import lockstate
 
@@ -916,18 +916,14 @@ def do_verify(wd: Workdir) -> dict:
                              "drift": (f"live files changed since snapshot: {', '.join(sorted(drifts))}"
                                        if drifts else None)}
         # Overlay: longest-prefix match wants file entries before roots.
-        # Keys stay matching.canon (the child matches lower-cased targets);
-        # values are the real-case snapshot paths the child opens.
-        from .matching import canon as _overlay_key
+        # Keys are canonical_key (links resolved, then lowercase) matching the
+        # child's overlay_target; values are the real-case snapshot paths.
+        from .layout import canonical_key
         for live in files:
             snap = _canon(wd, str(sdir / files[live]["rel"]))
-            key = _overlay_key(str(live), str(wd.root))
-            if key is not None:
-                overlay[key] = snap
+            overlay[canonical_key(str(live))] = snap
         for live_root, snap_root in (prec.get("roots") or {}).items():
-            key = _overlay_key(str(live_root), str(wd.root))
-            if key is not None:
-                overlay.setdefault(key, _canon(wd, str(snap_root)))
+            overlay.setdefault(canonical_key(str(live_root)), _canon(wd, str(snap_root)))
 
     # Reference run: latest successful run of the locked body under this lock.
     ref = None

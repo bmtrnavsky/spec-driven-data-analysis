@@ -10,7 +10,7 @@ from pathlib import Path
 from . import yamlsub
 
 __all__ = [
-    "DdaError", "Workdir", "dda_home", "workdir_id", "workdir_matches", "load_config",
+    "DdaError", "Workdir", "dda_home", "workdir_id", "workdir_matches", "canonical_key", "load_config",
     "LAYOUT_DIRS", "TEMPLATES_DIR", "ALIAS_RE", "TIERS", "RUNGS",
 ]
 
@@ -72,6 +72,11 @@ def canonical_path(p) -> str:
 def legacy_canonical_path(p) -> str:
     """Pre-realpath spelling (abspath only) - for reading records written by older builds."""
     return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
+
+
+def canonical_key(p) -> str:
+    """Overlay/snapshot match key: resolve links (case kept), then lowercase."""
+    return canonical_path(p).lower()
 
 
 def workdir_id(path) -> str:

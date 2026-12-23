@@ -54,6 +54,7 @@ class FileLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self.timeout
         fh = open(self.path, "a+b")
+        reopened = 0
         while True:
             try:
                 if os.name == "nt":
@@ -83,9 +84,13 @@ class FileLock:
                     except OSError:
                         pass
                     fh.close()
-                    if time.monotonic() >= deadline:
+                    # A probe with timeout=0 still gets one reopen: the holder
+                    # may have unlinked between our open and flock.
+                    if reopened >= 1 and time.monotonic() >= deadline:
                         raise ChainBusy(f"evidence log busy: {self.path}") from None
-                    time.sleep(0.002 + random.random() * 0.008)
+                    reopened += 1
+                    if time.monotonic() < deadline:
+                        time.sleep(0.002 + random.random() * 0.008)
                     fh = open(self.path, "a+b")
                     continue
             self.fh = fh
