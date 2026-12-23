@@ -32,10 +32,13 @@ def string_leaves(obj, limit: int = 2000) -> list[str]:
     return out
 
 
+_FILE_URI_RE = re.compile(r"(?i)^file://(/(?=[a-z]:/))?")
+
+
 def norm_text(s: str) -> str:
     """Lower-case, forward slashes, file:// prefixes reduced to the path."""
     s = s.replace("\\\\", "/").replace("\\", "/").lower()
-    s = re.sub(r"file:/{2,3}", "", s)
+    s = _FILE_URI_RE.sub("", s)
     return s
 
 
@@ -48,7 +51,7 @@ def canon(p: str, cwd: str | None = None) -> str | None:
     if not isinstance(p, str) or not p or len(p) > 1024 or "\n" in p or "\x00" in p:
         return None
     p = p.strip().replace("\\\\", "/").replace("\\", "/")
-    p = re.sub(r"(?i)file:/{2,3}", "", p)
+    p = _FILE_URI_RE.sub("", p)
     low = p.lower()
     m = _MSYS_RE.match(low)
     if m:
