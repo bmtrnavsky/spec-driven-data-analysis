@@ -15,8 +15,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
-from ddalib import doctor, kernel  # noqa: E402
-from ddalib.layout import DdaError  # noqa: E402
+from ddalib import chain, cli, doctor, kernel, ledger  # noqa: E402
+from ddalib.layout import DdaError, Workdir  # noqa: E402
 
 # Importable stubs for the whole baseline. `connect` and `get_ipython` are the
 # two attributes the wrappers touch at wrap time; the rest only has to import.
@@ -30,12 +30,18 @@ class BaselineTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="dda-baseline-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self._old_env = os.environ.get(kernel.BASELINE_DIR_ENV)
+        self._old_home = os.environ.get("DDA_HOME")
+        os.environ["DDA_HOME"] = str(self.tmp / "home")
 
         def restore():
             if self._old_env is None:
                 os.environ.pop(kernel.BASELINE_DIR_ENV, None)
             else:
                 os.environ[kernel.BASELINE_DIR_ENV] = self._old_env
+            if self._old_home is None:
+                os.environ.pop("DDA_HOME", None)
+            else:
+                os.environ["DDA_HOME"] = self._old_home
 
         self.addCleanup(restore)
         self._saved_argv = kernel.baseline_install_argv
@@ -182,6 +188,200 @@ class BaselineTests(unittest.TestCase):
         rep = doctor.run()
         self.assertIn("kernel-baseline", rep["sections"])
         self.assertEqual([c for c in rep["sections"]["kernel-baseline"] if c["status"] == "fail"], [])
+
+    def test_preflight_failure_reports_preflight_error_not_missing_packages(self):
+        real = kernel.baseline_report
+        kernel.baseline_report = lambda: {
+            "versions": {}, "missing": ["preflight did not complete"], "wrappers": {}}
+        self.addCleanup(setattr, kernel, "baseline_report", real)
+        checks = doctor.baseline_checks()
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0]["status"], "fail")
+        self.assertEqual(checks[0]["name"], "kernel-baseline-preflight")
+        self.assertIn("preflight did not complete", checks[0]["detail"])
+        self.assertFalse(any(c["name"].startswith("baseline:") for c in checks))
+        self.assertNotIn("kernel-baseline-install", [c["name"] for c in checks])
+        rep = doctor.run()
+        self.assertFalse(rep["ok"])
+        self.assertIn("kernel-baseline-preflight", rep["failures"])
+
+        noop = self.tmp / "noop.py"
+        noop.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        kernel.baseline_install_argv = lambda: [sys.executable, str(noop)]
+        rc, lines = kernel.do_baseline_install("go ahead")
+        text = "\n".join(lines)
+        self.assertEqual(rc, 1)
+        self.assertIn("preflight did not complete", text)
+        self.assertNotIn("FAIL pandas missing", text)
+
+    def test_empty_or_unknown_wrappers_in_doctor_warn_as_gap(self):
+        pins = kernel.baseline_lock()
+        full_versions = {p: pins[kernel.dist_name(p)] for p in kernel.BASELINE}
+        real = kernel.baseline_report
+        self.addCleanup(setattr, kernel, "baseline_report", real)
+
+        for bad_wrappers in ({}, None):
+            kernel.baseline_report = lambda w=bad_wrappers: {
+                "versions": dict(full_versions), "missing": [], "wrappers": w}
+            checks = {c["name"]: c for c in doctor.baseline_checks()}
+            self.assertIn("baseline-wrap:wrappers", checks)
+            self.assertEqual(checks["baseline-wrap:wrappers"]["status"], "warn")
+            rep = doctor.run()
+            self.assertIn("baseline-wrap:wrappers", rep["warnings"])
+            self.assertEqual(rep["failures"], [])
+            self.assertTrue(rep["ok"])
+
+        kernel.baseline_report = lambda: {
+            "versions": dict(full_versions), "missing": [],
+            "wrappers": {"duckdb": "enforced", "pyarrow": "unrecognized-state", "pandas": "via-audit-hook"}}
+        checks = {c["name"]: c for c in doctor.baseline_checks()}
+        self.assertEqual(checks["baseline-wrap:duckdb"]["status"], "pass")
+        self.assertEqual(checks["baseline-wrap:pandas"]["status"], "pass")
+        self.assertEqual(checks["baseline-wrap:pyarrow"]["status"], "warn")
+
+    def test_real_check_baseline_returns_wrapper_states(self):
+        d = self.stack()
+        rep = kernel.baseline_report()
+        self.assertEqual(rep["missing"], [])
+        self.assertTrue({"duckdb", "polars", "pyarrow", "pandas"} <= set(rep["wrappers"]), rep["wrappers"])
+        for lib, state in rep["wrappers"].items():
+            self.assertFalse(kernel.wrapper_gap(state), f"{lib}: {state}")
+        checks = {c["name"]: c for c in doctor.baseline_checks()}
+        for lib in ("duckdb", "polars", "pyarrow", "pandas"):
+            self.assertEqual(checks[f"baseline-wrap:{lib}"]["status"], "pass")
+
+        (d / "pyarrow.py").write_text(
+            "def __getattr__(name):\n    raise RuntimeError('broken wrap in check-baseline')\n",
+            encoding="utf-8")
+        rep2 = kernel.baseline_report()
+        self.assertEqual(rep2["missing"], [])
+        self.assertTrue(rep2["wrappers"]["pyarrow"].startswith("detect-only"), rep2["wrappers"])
+        self.assertIn("broken wrap in check-baseline", rep2["wrappers"]["pyarrow"])
+        checks2 = {c["name"]: c for c in doctor.baseline_checks()}
+        self.assertEqual(checks2["baseline-wrap:pyarrow"]["status"], "warn")
+        self.assertEqual(checks2["baseline-wrap:duckdb"]["status"], "pass")
+
+    def test_install_records_yes_interpreter_and_versions_in_workdir_ledger(self):
+        self.stack()
+        pins = kernel.baseline_lock()
+        full_versions = {p: pins[kernel.dist_name(p)] for p in kernel.BASELINE}
+        real = kernel.baseline_report
+        kernel.baseline_report = lambda: {
+            "versions": dict(full_versions), "missing": [], "wrappers": {}}
+        self.addCleanup(setattr, kernel, "baseline_report", real)
+        noop = self.tmp / "noop.py"
+        noop.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        kernel.baseline_install_argv = lambda: [sys.executable, str(noop)]
+
+        wdir = self.tmp / "wd"
+        wdir.mkdir()
+        rc_init = cli.main(["init", str(wdir)])
+        self.assertEqual(rc_init, 0)
+        wd = Workdir.at(wdir)
+        rc, lines = kernel.do_baseline_install("yes, install the baseline", wd=wd)
+        self.assertEqual(rc, 0, "\n".join(lines))
+        self.assertEqual(chain.verify(ledger.ledger_path(wd)), [])
+        recs = chain.read_records(ledger.ledger_path(wd))
+        rec = recs[-1]
+        self.assertEqual(rec["type"], "baseline-install")
+        self.assertEqual(rec["yes"], "yes, install the baseline")
+        self.assertEqual(rec["interpreter"], sys.executable)
+        self.assertTrue(rec["ok"])
+        self.assertEqual(rec["versions"], full_versions)
+
+        # Global fallback when wd is None
+        rc2, lines2 = kernel.do_baseline_install("global yes")
+        self.assertEqual(rc2, 0, "\n".join(lines2))
+        self.assertEqual(chain.verify(ledger.baseline_ledger()), [])
+        grecs = chain.read_records(ledger.baseline_ledger())
+        self.assertEqual(grecs[-1]["yes"], "global yes")
+        self.assertEqual(grecs[-1]["interpreter"], sys.executable)
+
+    def test_install_refused_while_kernel_active_lock_held(self):
+        self.stack()
+        pins = kernel.baseline_lock()
+        full_versions = {p: pins[kernel.dist_name(p)] for p in kernel.BASELINE}
+        real = kernel.baseline_report
+        kernel.baseline_report = lambda: {
+            "versions": dict(full_versions), "missing": [], "wrappers": {}}
+        self.addCleanup(setattr, kernel, "baseline_report", real)
+        marker = self.tmp / "installer-ran.marker"
+        sentinel = self.tmp / "sentinel.py"
+        sentinel.write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n", encoding="utf-8")
+        kernel.baseline_install_argv = lambda: [sys.executable, str(sentinel)]
+
+        with kernel.kernel_active_lock():
+            with self.assertRaises(DdaError) as cm:
+                kernel.do_baseline_install("go ahead")
+        self.assertIn("active", str(cm.exception).lower())
+        self.assertFalse(marker.exists())
+        self.assertFalse(ledger.baseline_ledger().exists())
+
+        rc, lines = kernel.do_baseline_install("go ahead")
+        self.assertEqual(rc, 0, "\n".join(lines))
+        self.assertTrue(marker.exists())
+        self.assertTrue(ledger.baseline_ledger().exists())
+
+    def test_lockfile_carries_sha256_hashes_for_every_entry(self):
+        import re as _re
+        entries = kernel.baseline_lock_entries()
+        self.assertGreaterEqual(len(entries), len(kernel.BASELINE))
+        dists = {e["dist"] for e in entries}
+        for pkg in kernel.BASELINE:
+            self.assertIn(kernel.dist_name(pkg), dists)
+        for entry in entries:
+            self.assertTrue(entry["hashes"], entry["dist"])
+            for h in entry["hashes"]:
+                self.assertRegex(h, _re.compile(r"^sha256:[0-9a-f]{64}$"))
+
+    def test_unhashed_lockfile_is_refused(self):
+        pins = kernel.baseline_lock()
+        old_lock = kernel.BASELINE_LOCK
+        self.addCleanup(setattr, kernel, "BASELINE_LOCK", old_lock)
+
+        unhashed = self.tmp / "unhashed.lock"
+        unhashed.write_text("\n".join(f"{d}=={v}" for d, v in pins.items()) + "\n", encoding="utf-8")
+        kernel.BASELINE_LOCK = unhashed
+        with self.assertRaises(DdaError) as cm:
+            kernel.baseline_lock()
+        self.assertIn("--hash", str(cm.exception))
+        with self.assertRaises(DdaError) as cm2:
+            kernel.do_baseline_install("go ahead")
+        self.assertIn("--hash", str(cm2.exception))
+
+        fake_hash = "sha256:" + ("a" * 64)
+        items = list(pins.items())
+        partial = self.tmp / "partial.lock"
+        lines = [f"{d}=={v} --hash={fake_hash}" for d, v in items[:-1]]
+        lines.append(f"{items[-1][0]}=={items[-1][1]}")
+        partial.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        kernel.BASELINE_LOCK = partial
+        with self.assertRaises(DdaError) as cm3:
+            kernel.baseline_lock()
+        self.assertIn("--hash", str(cm3.exception))
+
+    def test_install_argv_requires_hashes_for_uv_and_pip(self):
+        old_which = shutil.which
+        self.addCleanup(setattr, shutil, "which", old_which)
+        shutil.which = lambda _name: "/fake/uv"
+        self.assertIn("--require-hashes", kernel.baseline_install_argv())
+        shutil.which = lambda _name: None
+        self.assertIn("--require-hashes", kernel.baseline_install_argv())
+
+    def test_resolver_refuses_unhashed_lockfile_offline(self):
+        import subprocess
+        unhashed = self.tmp / "one-unhashed.txt"
+        unhashed.write_text("xlrd==2.0.2\n", encoding="utf-8")
+        uv = shutil.which("uv")
+        if uv:
+            argv = [uv, "pip", "install", "--require-hashes", "--no-index", "--dry-run",
+                    "--python", sys.executable, "-r", str(unhashed)]
+        else:
+            argv = [sys.executable, "-m", "pip", "install", "--require-hashes", "--no-index",
+                    "--dry-run", "-r", str(unhashed)]
+        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("hash", (proc.stdout + proc.stderr).lower())
 
 
 if __name__ == "__main__":

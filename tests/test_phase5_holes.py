@@ -166,6 +166,64 @@ class TestReportLockValidity(HolesSetup):
         self.assertEqual(footer.check(self.wd, (self.wd.root / "reports" / "t1.md").read_text(
             encoding="utf-8")), [], "rebuilt report footer does not verify")
 
+    def test_report_restamp_preserves_trailing_addendum(self):
+        from ddalib import footer
+        self.lock()
+        self.answer()
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, out)
+        answer = self.wd.analysis / "answer.md"
+        addendum = "## Addendum\n\nPost-amendment note with exact spacing.  \n\n### Subnote\nKept.\n"
+        answer.write_text(answer.read_text(encoding="utf-8") + "\n" + addendum, encoding="utf-8")
+        self.wd.spec_path.write_text(
+            self.wd.spec_path.read_text(encoding="utf-8").replace(
+                "## Prior exposure\nnone known", "## Prior exposure\nseen in a pilot"),
+            encoding="utf-8")
+        rc, out = self.cli("lock", "--amend", "prior exposure changed")
+        self.assertEqual(rc, 0, out)
+        current = footer.extract(footer.skeleton(self.wd, short=True))
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, f"report failed over short footer with addendum: {out}")
+        answer_text = answer.read_text(encoding="utf-8")
+        report_text = (self.wd.root / "reports" / "t1.md").read_text(encoding="utf-8")
+        self.assertEqual(footer.check(self.wd, answer_text, short=True), [])
+        self.assertEqual(footer.extract(answer_text), current)
+        self.assertEqual(answer_text[answer_text.index("## Addendum"):], addendum)
+        self.assertEqual(report_text[report_text.index("## Addendum"):], addendum)
+        removed = footer.remove_footer(answer_text)
+        self.assertEqual(removed[removed.index("## Addendum"):], addendum)
+        # Idempotent third run
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(answer.read_text(encoding="utf-8"), answer_text)
+
+    def test_report_refuses_forged_full_footer_with_trailing_addendum(self):
+        self.lock()
+        rc, sk = self.cli("footer")
+        self.assertEqual(rc, 0, sk)
+        forged = sk.replace((__import__("re").search(r"[0-9a-f]{12}", sk) or [None])[0] or "deadbeef", "0" * 12)
+        self.assertNotEqual(forged, sk)
+        body = "# Answer\n\nConversion rose.\n\n" + forged + "\n## Addendum\n\nUntouched.\n"
+        self.answer(body)
+        answer = self.wd.analysis / "answer.md"
+        before = answer.read_bytes()
+        rc, out = self.cli("report", "--slug", "t2")
+        self.assertNotEqual(rc, 0, f"report accepted a forged full footer: {out}")
+        self.assertIn("lock hash", out.lower())
+        self.assertEqual(answer.read_bytes(), before)
+        self.assertFalse((self.wd.root / "reports" / "t2.md").exists())
+
+    def test_report_re_reports_over_valid_full_footer(self):
+        from ddalib import footer
+        self.lock()
+        rc, sk = self.cli("footer")
+        self.assertEqual(rc, 0, sk)
+        self.answer("# Answer\n\nConversion rose.\n\n" + sk)
+        rc, out = self.cli("report", "--slug", "t3")
+        self.assertEqual(rc, 0, f"report refused a valid full footer: {out}")
+        report_text = (self.wd.root / "reports" / "t3.md").read_text(encoding="utf-8")
+        self.assertEqual(footer.check(self.wd, report_text), [])
+
     def test_report_refuses_forged_footer(self):
         self.lock()
         rc, sk = self.cli("footer")
@@ -173,8 +231,12 @@ class TestReportLockValidity(HolesSetup):
         forged = sk.replace((__import__("re").search(r"[0-9a-f]{12}", sk) or [None])[0] or "deadbeef", "0" * 12)
         self.assertNotEqual(forged, sk, "could not forge the footer (no lock hash found)")
         self.answer("# Answer\n\nConversion rose.\n\n" + forged)
+        answer = self.wd.analysis / "answer.md"
+        before = answer.read_bytes()
         rc, out = self.cli("report", "--slug", "t1")
         self.assertNotEqual(rc, 0, f"report copied a forged footer verbatim: {out}")
+        self.assertEqual(answer.read_bytes(), before)
+        self.assertFalse((self.wd.root / "reports" / "t1.md").exists())
 
 
 class TestGitcheckHardened(HolesSetup):

@@ -1099,10 +1099,7 @@ def boot_ipc() -> tuple[PolicyCtx, dict]:
         status["missing_baseline"] = missing
     status["wrappers"] = apply_wrappers(ctx)
     status["snapshot_overlay"] = install_open_redirect(ctx)
-    unenforced = [lib for lib, st in status["wrappers"].items()
-                  if st.startswith("detect-only")]
-    status["network_policy"] = ("detect-only (unenforced native path: " + ", ".join(unenforced) + ")"
-                                if unenforced else "audit+wrapper-enforced")
+    status["network_policy"] = _k.network_policy_for(status.get("wrappers"))
     seed = int(policy.get("seed") or 0)
     try:
         import random as _r
@@ -1146,10 +1143,7 @@ def boot() -> tuple[Ctx, dict]:
         status["missing_baseline"] = missing
     status["wrappers"] = apply_wrappers(ctx)
     status["snapshot_overlay"] = install_open_redirect(ctx)
-    unenforced = [lib for lib, st in status["wrappers"].items()
-                  if st.startswith("detect-only")]
-    status["network_policy"] = ("detect-only (unenforced native path: " + ", ".join(unenforced) + ")"
-                                if unenforced else "audit+wrapper-enforced")
+    status["network_policy"] = _k.network_policy_for(status.get("wrappers"))
     seed = int(os.environ.get("DDA_SEED") or 0)
     try:
         import random as _r

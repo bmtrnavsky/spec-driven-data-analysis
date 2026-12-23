@@ -52,6 +52,10 @@ def unbound_log() -> Path:
     return dda_home() / "unbound-access.log"
 
 
+def baseline_ledger() -> Path:
+    return dda_home() / "baseline-ledger.md"
+
+
 def heartbeat_log(session_id: str) -> Path:
     from .binding import SESSION_RE
     if not isinstance(session_id, str) or not SESSION_RE.match(session_id):
@@ -83,6 +87,7 @@ def verify_all(wd: Workdir, merge: bool = True, include_global: bool = True) -> 
     paths = workdir_chains(wd)
     if include_global:
         paths.append(unbound_log())
+        paths.append(baseline_ledger())
     merged = 0
     if merge:
         for p in paths:
@@ -1437,6 +1442,6 @@ def gate_g4(wd: Workdir) -> tuple[bool, str, dict]:
 
 
 __all__ = ["do_lock", "gate_g4", "verify_all", "ledger_summary", "last_lock_record", "exposure", "label_for",
-           "runs_log", "audit_log", "ledger_path", "specs_tried", "approvals_index", "unbound_log", "heartbeat_log",
-           "blobs_dir", "workdir_chains", "write_wayfinder", "in_git_repo", "_git",
+           "runs_log", "audit_log", "ledger_path", "specs_tried", "approvals_index", "unbound_log", "baseline_ledger",
+           "heartbeat_log", "blobs_dir", "workdir_chains", "write_wayfinder", "in_git_repo", "_git",
            "git_safety_scan", "GIT_SAFETY_EXTS"]

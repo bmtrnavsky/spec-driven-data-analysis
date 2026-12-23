@@ -68,33 +68,69 @@ SHORT_FIELDS = ("lock hash", "lock label", "sources", "definitions", "variants",
 _PLACEHOLDER = re.compile(r"^(?:|-|—|\?|tbd|todo|n/?a\??|xxx|<[^>]*>)$", re.IGNORECASE)
 _FIELD_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?([A-Za-z][A-Za-z /]+?)(?::\*\*|\*\*:|:)\s*(.*)$")
 _PROVENANCE_HEADING_RE = re.compile(r"^#{2,3}\s+.*provenance", re.IGNORECASE)
+_NEXT_SECTION_RE = re.compile(r"^#{1,2}\s")
+
+
+def _provenance_span(lines: list[str]) -> tuple[int, int] | None:
+    """Return (start, end) line slice for the Provenance section: from its
+    heading up to (not including) the next Markdown H1/H2 heading, or EOF."""
+    start = None
+    for i, line in enumerate(lines):
+        if _PROVENANCE_HEADING_RE.match(line):
+            start = i
+            break
+    if start is None:
+        return None
+    for j in range(start + 1, len(lines)):
+        if _NEXT_SECTION_RE.match(lines[j]):
+            return start, j
+    return start, len(lines)
 
 
 def remove_footer(text: str) -> str:
-    """Cut a previously stamped Provenance section (full or short) so `dda
-    report` can rebuild it idempotently: a short footer already in answer.md
-    fails the full report check, so strip it and append a fresh full
-    skeleton. The footer always trails the body."""
+    """Cut only the Provenance section (heading up to the next H1/H2
+    heading), leaving any content after it untouched."""
     lines = text.replace("\r\n", "\n").split("\n")
-    for i, line in enumerate(lines):
-        if _PROVENANCE_HEADING_RE.match(line):
-            return "\n".join(lines[:i])
-    return text
+    span = _provenance_span(lines)
+    if span is None:
+        return text
+    i, j = span
+    before = "\n".join(lines[:i])
+    if j >= len(lines):
+        return before
+    after = "\n".join(lines[j:])
+    if not before.strip():
+        return after
+    return before.rstrip("\n") + "\n\n" + after
+
+
+def replace_footer(text: str, new_footer: str) -> str:
+    """Replace only the Provenance section (heading up to the next H1/H2
+    heading) with `new_footer`, leaving any content after it in place
+    byte-for-byte. Appends `new_footer` when no Provenance section exists."""
+    norm = text.replace("\r\n", "\n")
+    lines = norm.split("\n")
+    span = _provenance_span(lines)
+    if span is None:
+        base = norm.rstrip()
+        return (base + "\n\n" + new_footer) if base else new_footer
+    i, j = span
+    before = "\n".join(lines[:i]).rstrip()
+    head = (before + "\n\n" + new_footer) if before else new_footer
+    if j >= len(lines):
+        return head
+    after = "\n".join(lines[j:])
+    return head.rstrip("\n") + "\n\n" + after
 
 
 def extract(text: str) -> dict[str, str] | None:
     lines = text.replace("\r\n", "\n").split("\n")
-    start = None
-    for i, line in enumerate(lines):
-        if re.match(r"^#{2,3}\s+.*provenance", line, re.IGNORECASE):
-            start = i + 1
-            break
-    if start is None:
+    span = _provenance_span(lines)
+    if span is None:
         return None
+    start, end = span
     fields: dict[str, str] = {}
-    for line in lines[start:]:
-        if re.match(r"^#{1,2}\s", line):
-            break
+    for line in lines[start + 1:end]:
         m = _FIELD_RE.match(line)
         if m:
             fields[m.group(1).strip().lower()] = m.group(2).strip()
@@ -440,5 +476,5 @@ def is_short_footer(text: str) -> bool:
     return bool(fields) and set(fields) <= set(SHORT_FIELDS)
 
 
-__all__ = ["check", "extract", "remove_footer", "skeleton", "expected", "is_short_footer",
-           "is_short_target", "FULL_FIELDS", "SHORT_FIELDS"]
+__all__ = ["check", "extract", "remove_footer", "replace_footer", "skeleton", "expected",
+           "is_short_footer", "is_short_target", "FULL_FIELDS", "SHORT_FIELDS"]

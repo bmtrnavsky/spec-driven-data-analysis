@@ -138,17 +138,6 @@ def workdir_checks(wd: Workdir) -> list[dict]:
     return out
 
 
-def _wrapper_gap(state: str) -> bool:
-    """True when a wrapper state is not enforcement, whatever the wording.
-
-    Two vocabularies live in this line: the kernel record's older
-    `not-installed` / `wrap-failed:` prefixes and the newer
-    `detect-only (...)` form. Both read as a gap; only an `enforced` /
-    `via-audit-hook` line is the wrappers actually doing their job (§10.1b).
-    """
-    return not state.startswith(("enforced", "via-audit-hook"))
-
-
 def baseline_checks() -> list[dict]:
     """The kernel's pinned data stack, checked before any work starts (§10.1a).
 
@@ -162,6 +151,10 @@ def baseline_checks() -> list[dict]:
         pins = kernel.baseline_lock()
     except DdaError as exc:
         return [_check("fail", "kernel-baseline", str(exc))]
+    err = kernel.preflight_error(rep.get("versions"), rep.get("missing"),
+                                 error=rep.get("preflight_error"))
+    if err:
+        return [_check("fail", "kernel-baseline-preflight", err)]
     out = []
     for pkg in kernel.BASELINE:
         want = pins[kernel.dist_name(pkg)]
@@ -171,12 +164,19 @@ def baseline_checks() -> list[dict]:
         else:
             out.append(_check("pass", f"baseline:{pkg}",
                               have if have == want else f"{have} (pinned {want})"))
-    for lib, state in sorted(rep["wrappers"].items()):
-        state = str(state)
-        # A wrapper gap is a warning, not a failure: §10.1b accepts detect-only,
-        # and `do_run` starts anyway and discloses it in the footer. Only a
-        # missing package refuses the kernel, so only that may fail the section.
-        out.append(_check("warn" if _wrapper_gap(state) else "pass", f"baseline-wrap:{lib}", state[:200]))
+    wrappers = rep.get("wrappers")
+    if isinstance(wrappers, dict) and wrappers:
+        for lib, state in sorted(wrappers.items()):
+            # A wrapper gap is a warning, not a failure: §10.1b accepts detect-only,
+            # and `do_run` starts anyway and discloses it in the footer. Only a
+            # missing package refuses the kernel, so only that may fail the section.
+            detail = state[:200] if isinstance(state, str) and state else repr(state)[:200]
+            out.append(_check("warn" if kernel.wrapper_gap(state) else "pass",
+                              f"baseline-wrap:{lib}", detail))
+    elif not rep.get("missing"):
+        # Empty or missing wrappers map when all packages are present is a gap (§10.1b).
+        for lib, detail in kernel.wrapper_gaps(wrappers):
+            out.append(_check("warn", f"baseline-wrap:{lib}", detail[:200]))
     if rep["missing"]:
         out.append(_check("fail", "kernel-baseline-install",
                           f"{len(rep['missing'])} of {len(kernel.BASELINE)} missing; install the pinned "

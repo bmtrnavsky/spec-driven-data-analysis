@@ -473,6 +473,155 @@ class TestKernelRun(Base):
         self.assertTrue(rec["network_policy"].startswith("detect-only"), rec["network_policy"])
         self.assertIn("pyarrow", rec["network_policy"])
 
+    def test_do_run_treats_unknown_and_missing_wrappers_as_gap(self):
+        import json as _json
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        cases = [
+            ("v_missing", None, "wrappers"),
+            ("v_empty", {}, "wrappers"),
+            ("v_unknown", {"duckdb": "enforced", "pyarrow": "unexpected-state", "pandas": "via-audit-hook"}, "pyarrow"),
+        ]
+        for vid, wrappers_val, want in cases:
+            self.register(vid)
+            patch_code = (
+                "import json, os\n"
+                "p = os.environ['DDA_IPC_STATUS']\n"
+                "s = json.load(open(p, encoding='utf-8'))\n"
+                "s['run_id'] = os.environ['DDA_RUN_ID']\n"
+                "s['network_policy'] = 'audit+wrapper-enforced'\n"
+            )
+            if wrappers_val is None:
+                patch_code += "s.pop('wrappers', None)\n"
+            else:
+                patch_code += f"s['wrappers'] = {_json.dumps(wrappers_val)}\n"
+            patch_code += "open(p, 'w', encoding='utf-8').write(json.dumps(s))\n"
+            sp = self.write_variant_script(vid, body=patch_code)
+            rec = kernel.do_run(self.wd, vid, str(sp), [], session=f"s-{vid}", seed=1)
+            self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+            self.assertTrue(rec["status_trusted"], vid)
+            self.assertTrue(rec["network_policy"].startswith("detect-only (unenforced native path:"),
+                            f"{vid}: {rec['network_policy']}")
+            self.assertIn(want, rec["network_policy"], vid)
+
+    def test_boot_ipc_treats_unknown_and_empty_wrappers_as_gap(self):
+        import json as _json
+        self.stub_baseline()
+        self.lock()
+        lock = lockstate.read_lock(self.wd)
+        pol_path = self.tmp / "policy.json"
+        status_path = self.tmp / "ipc_status.json"
+        events_path = self.tmp / "ipc_events.jsonl"
+        pol_path.write_text(_json.dumps({
+            "workdir": str(self.wd.root),
+            "milestone": None,
+            "lock": lock,
+            "lock_hash": lock["lock_hash"],
+            "variant": "v1",
+            "run_id": "r-ipc-gap",
+            "session": "s-ipc-gap",
+            "seed": 1,
+            "raw_roots": [],
+            "derived_dir": str(self.wd.root / "derived"),
+            "outputs_dir": str(self.wd.root / "outputs"),
+            "status_file": str(status_path),
+            "events_file": str(events_path),
+        }), encoding="utf-8")
+        old_env = {k: os.environ.get(k) for k in ("DDA_POLICY_FILE", "DDA_IPC_STATUS", "DDA_IPC_EVENTS", "DDA_RUN_ID")}
+        old_hook = dict(kernel_bootstrap._HOOK_STATE)
+        old_apply = kernel_bootstrap.apply_wrappers
+        old_audit = kernel_bootstrap.install_audit_hook
+        old_redir = kernel_bootstrap.install_open_redirect
+        old_disp = kernel_bootstrap.install_display_limit
+
+        def restore():
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            kernel_bootstrap._HOOK_STATE.clear()
+            kernel_bootstrap._HOOK_STATE.update(old_hook)
+            kernel_bootstrap.apply_wrappers = old_apply
+            kernel_bootstrap.install_audit_hook = old_audit
+            kernel_bootstrap.install_open_redirect = old_redir
+            kernel_bootstrap.install_display_limit = old_disp
+
+        self.addCleanup(restore)
+        os.environ["DDA_POLICY_FILE"] = str(pol_path)
+        os.environ["DDA_IPC_STATUS"] = str(status_path)
+        os.environ["DDA_IPC_EVENTS"] = str(events_path)
+        os.environ["DDA_RUN_ID"] = "r-ipc-gap"
+        kernel_bootstrap.install_audit_hook = lambda ctx: {"audit_hook": "ok"}
+        kernel_bootstrap.install_open_redirect = lambda ctx: "ok"
+        kernel_bootstrap.install_display_limit = lambda ctx: "ok"
+
+        for wmap, expect_prefix, want in [
+            ({}, "detect-only (unenforced native path:", "wrappers"),
+            ({"duckdb": "enforced", "polars": "mystery"}, "detect-only (unenforced native path:", "polars"),
+            ({"duckdb": "enforced", "pandas": "via-audit-hook"}, "audit+wrapper-enforced", None),
+        ]:
+            kernel_bootstrap.apply_wrappers = lambda ctx, m=wmap: m
+            _ctx, status = kernel_bootstrap.boot_ipc()
+            self.assertTrue(status["network_policy"].startswith(expect_prefix), status["network_policy"])
+            if want:
+                self.assertIn(want, status["network_policy"])
+
+    def test_boot_treats_unknown_and_empty_wrappers_as_gap(self):
+        d = self.stub_baseline()
+        self.lock()
+        lock = lockstate.read_lock(self.wd)
+        status_path = self.tmp / "boot_status.json"
+        keys = ("DDA_WORKDIR", "DDA_LOCK_HASH", "DDA_VARIANT", "DDA_RUN_ID",
+                "DDA_KERNEL_STATUS", "DDA_POLICY_FILE", "DDA_SESSION", "DDA_MILESTONE")
+        old_env = {k: os.environ.get(k) for k in keys}
+        old_path = list(sys.path)
+        old_hook = dict(kernel_bootstrap._HOOK_STATE)
+        old_apply = kernel_bootstrap.apply_wrappers
+        old_audit = kernel_bootstrap.install_audit_hook
+        old_redir = kernel_bootstrap.install_open_redirect
+        old_disp = kernel_bootstrap.install_display_limit
+
+        def restore():
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            sys.path[:] = old_path
+            kernel_bootstrap._HOOK_STATE.clear()
+            kernel_bootstrap._HOOK_STATE.update(old_hook)
+            kernel_bootstrap.apply_wrappers = old_apply
+            kernel_bootstrap.install_audit_hook = old_audit
+            kernel_bootstrap.install_open_redirect = old_redir
+            kernel_bootstrap.install_display_limit = old_disp
+
+        self.addCleanup(restore)
+        sys.path.insert(0, str(d))
+        os.environ.pop("DDA_POLICY_FILE", None)
+        os.environ.pop("DDA_MILESTONE", None)
+        os.environ["DDA_WORKDIR"] = str(self.wd.root)
+        os.environ["DDA_LOCK_HASH"] = lock["lock_hash"]
+        os.environ["DDA_VARIANT"] = "v1"
+        os.environ["DDA_RUN_ID"] = "r-boot-gap"
+        os.environ["DDA_SESSION"] = "s-boot-gap"
+        os.environ["DDA_KERNEL_STATUS"] = str(status_path)
+        kernel_bootstrap.install_audit_hook = lambda ctx: {"audit_hook": "ok"}
+        kernel_bootstrap.install_open_redirect = lambda ctx: "ok"
+        kernel_bootstrap.install_display_limit = lambda ctx: "ok"
+
+        for wmap, expect_prefix, want in [
+            ({}, "detect-only (unenforced native path:", "wrappers"),
+            ({"duckdb": "enforced", "pyarrow": "wrap-failed: boom"}, "detect-only (unenforced native path:", "pyarrow"),
+            ({"duckdb": "enforced", "pandas": "via-audit-hook"}, "audit+wrapper-enforced", None),
+        ]:
+            kernel_bootstrap.apply_wrappers = lambda ctx, m=wmap: m
+            _ctx, status = kernel_bootstrap.boot()
+            self.assertTrue(status["network_policy"].startswith(expect_prefix), status["network_policy"])
+            if want:
+                self.assertIn(want, status["network_policy"])
+
     def test_kernel_refuses_raw_write_and_strange_host(self):
         self.lock()
         events = []

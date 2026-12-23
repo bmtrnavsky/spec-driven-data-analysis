@@ -884,6 +884,8 @@ point `hooks/dda_hook.py <hook-name>` that shares code with `dda`.
 baseline (§10.1a: installed with versions, missing, each wrapper's
 enforced/detect-only state, and the install command), the active-workdir
 list, and that the heartbeat is live.
+A preflight that did not complete is named as such, never reported as a
+list of missing packages.
 It checks no keys: approvals carry none (§4.5).
 
 `dda status` prints, for the current session, `this session: <id> ->
@@ -939,6 +941,8 @@ An empty or wrong field fails G8 and is blocked by `footercheck`.
 
 Glance rung: a short footer (lock hash, lock label, sources, pins, N
 tried, review) in chat and in `answer.md`. Only `answer.md` is checked.
+
+Re-running `dda report` over an existing `answer.md` is idempotent. A short footer there is `dda report`'s own stamp - current, or stale after an amendment: it is restamped from the current lock (lock hash, lock label, sources, pins, variants, review), never refused. Only the Provenance section is replaced - from its heading up to the next Markdown H1/H2 heading; any content after the stamp stays in place. A full footer that fails value verification is forged or tampered: refused with the failing fields named, and the file left unchanged.
 
 ## 9. Correction evals
 
@@ -1028,8 +1032,7 @@ The kernel bootstrap (`dda`'s kernel startup file, run before any user
 code in the locked subprocess) reads only the parent-supplied policy
 file — never the workdir's `.analysis` — applies these, and records each
 one in the IPC status file for the parent to copy into the kernel
-record. A step that fails stops the kernel, like a missing baseline
-package (§10.1a).
+record. The native lockdown steps are fail-closed: a failure there stops the kernel, like a missing baseline package (§10.1a). A wrapper that cannot be installed does not stop it. Each of duckdb, polars and pyarrow records one of two states in the kernel record: `enforced...` when its wrapper installed, or `detect-only (<reason>)` when the package is absent or the wrapper raised (the reason kept). A bare `wrap-failed` is never written. Readers of the record treat only `enforced...` and `via-audit-hook` as enforced; every other value, an unknown string and a missing or empty `wrappers` map included, is a gap. Any such gap downgrades the footer's network policy to `detect-only (unenforced native path: ...)` and names the library (§10.1).
 
 - **duckdb.** The bootstrap replaces `duckdb.connect`, `duckdb.sql`,
   `duckdb.query`, `duckdb.read_*`, and `duckdb.default_connection` with
@@ -1106,6 +1109,7 @@ non-conformant.
   and changes the environment hash, but it starts. Partial failure stops the
   path and says which packages are still bad. Install happens before a run,
   never during one.
+  The lockfile carries a hash for every pinned package and install uses hash-required resolution (`--require-hashes`); an unhashed response is refused. The install records the yes in the ledger: the user's words, the target interpreter, and each installed version. The command refuses while a kernel run is active: install is before a run, never during one.
 - **A wrapper gap is a warning, not a failure.** `dda doctor` reports an
   unenforced baseline wrapper (detect-only, §10.1b) as `warn`: the package is
   installed, the kernel starts, and the gap is disclosed in the footer. Only a
@@ -1119,6 +1123,8 @@ non-conformant.
   `kernel-baseline` section (installed with versions, missing, and each
   wrapper's enforced/detect-only state), so the gap shows before the work
   starts, not at kernel launch.
+  A preflight that did not complete is named as such, never reported as a
+  list of missing packages.
 - **Footer.** The environment hash already covers the full package set;
   the kernel record lists baseline versions so a reader can see the
   stack was complete.

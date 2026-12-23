@@ -41,6 +41,7 @@ import importlib.metadata
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -49,7 +50,7 @@ import time
 from pathlib import Path
 
 from . import chain, ledger, lockstate
-from .layout import ALIAS_RE, DdaError, Workdir, canonical_path, load_config, read_text_lf
+from .layout import ALIAS_RE, DdaError, Workdir, canonical_path, dda_home, load_config, read_text_lf
 from .matching import canon
 
 # Required baseline data stack, always installed and pinned (§10.1a).
@@ -69,6 +70,58 @@ DIST_NAMES = {"sklearn": "scikit-learn"}
 def dist_name(pkg: str) -> str:
     """Distribution name for a baseline import name, normalized as pip writes it."""
     return DIST_NAMES.get(pkg, pkg).lower().replace("_", "-")
+
+
+ENFORCED_WRAPPER_PREFIXES = ("enforced", "via-audit-hook")
+
+
+def wrapper_gap(state: object) -> bool:
+    """True when a wrapper state is not enforced (§10.1b).
+
+    Enforced only when `state` is a string starting with `enforced` or
+    `via-audit-hook`; anything else (detect-only, legacy wrap-failed,
+    unknown/empty string, non-string) is a gap.
+    """
+    return not (isinstance(state, str) and state.startswith(ENFORCED_WRAPPER_PREFIXES))
+
+
+def wrapper_gaps(wrappers: object) -> list[tuple[str, str]]:
+    """[(lib, detail), ...] for every unenforced wrapper gap (§10.1b).
+
+    A missing, non-dict, or empty `wrappers` map is itself a gap.
+    """
+    if not isinstance(wrappers, dict) or not wrappers:
+        return [("wrappers", "missing or empty wrapper map")]
+    gaps: list[tuple[str, str]] = []
+    for lib in sorted(wrappers):
+        raw = wrappers[lib]
+        if wrapper_gap(raw):
+            detail = raw[:120] if isinstance(raw, str) and raw else repr(raw)[:120]
+            gaps.append((str(lib), detail))
+    return gaps
+
+
+def network_policy_for(wrappers: object, *, status_trusted: bool = True,
+                       child_policy: str | None = None) -> str:
+    """Compute `network_policy` from `wrappers` using the single §10.1b rule."""
+    if not status_trusted:
+        return "detect-only (kernel status untrusted)"
+    gaps = wrapper_gaps(wrappers)
+    if gaps:
+        parts = [f"{lib}: {detail}" for lib, detail in gaps]
+        return "detect-only (unenforced native path: " + ", ".join(parts) + ")"
+    if child_policy and child_policy != "audit+wrapper-enforced":
+        return str(child_policy)[:300]
+    return "audit+wrapper-enforced"
+
+
+def kernel_active_lock() -> "chain.FileLock":
+    """Exclusive lock held for the life of a kernel run (§10.1a).
+
+    A machine-wide marker, not a ledger record: the OS releases it when the
+    process dies, so a crashed run can never deadlock `baseline install`.
+    """
+    return chain.FileLock(dda_home() / "kernel-active.lock", timeout=0)
 
 
 # Test/harness channel for baseline stubs (lets the missing-baseline
@@ -361,29 +414,118 @@ def baseline_versions() -> tuple[dict[str, str | None], list[str]]:
     return versions, missing
 
 
+_HASH_OPT_RE = re.compile(r"^--hash=(sha256:[0-9a-fA-F]{64})$")
+
+
+def baseline_lock_entries(path: Path | None = None) -> list[dict]:
+    """Parse and validate every entry in kernel-baseline.lock (§10.1a).
+
+    Fail closed: joins backslash continuations, refuses any option other than
+    `--hash=sha256:<64 hex>`, refuses unhashed entries, refuses non-`==` specs,
+    refuses conflicting versions for baseline packages, and requires every
+    package in BASELINE to be pinned.
+    """
+    lock_path = path if path is not None else BASELINE_LOCK
+    try:
+        text = read_text_lf(lock_path)
+    except OSError as exc:
+        raise DdaError(f"baseline lockfile unreadable ({lock_path}): {exc.strerror or exc}") from None
+    logical_lines: list[str] = []
+    buf = ""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not buf and (not stripped or stripped.startswith("#")):
+            continue
+        # Strip whitespace-preceded inline comment when not inside a continuation
+        if " #" in raw:
+            raw = raw.split(" #", 1)[0]
+        elif "\t#" in raw:
+            raw = raw.split("\t#", 1)[0]
+        if raw.rstrip().endswith("\\"):
+            buf += raw.rstrip()[:-1] + " "
+            continue
+        buf += raw
+        if buf.strip():
+            logical_lines.append(buf.strip())
+        buf = ""
+    if buf.strip():
+        logical_lines.append(buf.strip())
+
+    entries: list[dict] = []
+    baseline_dists = {dist_name(p) for p in BASELINE}
+    seen_baseline: dict[str, str] = {}
+    for line in logical_lines:
+        tokens = line.split()
+        spec_tokens: list[str] = []
+        opt_tokens: list[str] = []
+        for tok in tokens:
+            if tok.startswith("--"):
+                opt_tokens.append(tok)
+            elif not opt_tokens:
+                spec_tokens.append(tok)
+            else:
+                raise DdaError(f"baseline lockfile unexpected token after options: {tok!r} ({lock_path})")
+        spec = " ".join(spec_tokens).strip()
+        req_part, _, marker = spec.partition(";")
+        req_part = req_part.strip()
+        marker = marker.strip()
+        name, sep, ver = req_part.partition("==")
+        name = name.strip()
+        ver = ver.strip()
+        if not sep or not name or not ver or any(ch.isspace() for ch in ver):
+            raise DdaError(f"baseline lockfile line is not `name==version`: {line!r} ({lock_path})")
+        hashes: list[str] = []
+        for opt in opt_tokens:
+            m = _HASH_OPT_RE.match(opt)
+            if not m:
+                raise DdaError(f"baseline lockfile disallowed or malformed option {opt!r} "
+                               f"for {name!r} ({lock_path})")
+            hashes.append(m.group(1).lower())
+        if not hashes:
+            raise DdaError(f"baseline lockfile entry {name!r} has no --hash=sha256:... ({lock_path})")
+        d = dist_name(name)
+        if d in baseline_dists:
+            if d in seen_baseline and seen_baseline[d] != ver:
+                raise DdaError(f"baseline lockfile has conflicting versions for {d}: "
+                               f"{seen_baseline[d]} vs {ver} ({lock_path})")
+            seen_baseline[d] = ver
+        entries.append({"dist": d, "version": ver, "marker": marker, "hashes": hashes})
+
+    unpinned = [p for p in BASELINE if dist_name(p) not in seen_baseline]
+    if unpinned:
+        raise DdaError(f"baseline lockfile does not pin: {', '.join(unpinned)} ({lock_path})")
+    return entries
+
+
 def baseline_lock() -> dict[str, str]:
     """The pinned baseline as {distribution: version}, read from kernel-baseline.lock.
 
-    Fail closed: a missing or malformed lockfile, or one that does not pin
-    every baseline package, is an error and never an empty pin set.
+    Validates the full transitive lockfile and all SHA-256 hashes via
+    `baseline_lock_entries()`, then returns only the BASELINE pins.
     """
-    try:
-        text = read_text_lf(BASELINE_LOCK)
-    except OSError as exc:
-        raise DdaError(f"baseline lockfile unreadable ({BASELINE_LOCK}): {exc.strerror or exc}") from None
-    pins: dict[str, str] = {}
-    for line in text.splitlines():
-        line = line.split("#", 1)[0].strip()
-        if not line:
-            continue
-        name, sep, ver = line.partition("==")
-        if not sep or not name.strip() or not ver.strip():
-            raise DdaError(f"baseline lockfile line is not `name==version`: {line!r} ({BASELINE_LOCK})")
-        pins[dist_name(name.strip())] = ver.strip()
-    unpinned = [p for p in BASELINE if dist_name(p) not in pins]
-    if unpinned:
-        raise DdaError(f"baseline lockfile does not pin: {', '.join(unpinned)} ({BASELINE_LOCK})")
-    return pins
+    entries = baseline_lock_entries()
+    by_dist: dict[str, str] = {}
+    for entry in entries:
+        by_dist.setdefault(entry["dist"], entry["version"])
+    return {dist_name(p): by_dist[dist_name(p)] for p in BASELINE}
+
+
+def preflight_error(versions: object, missing: object, *, error: object = None) -> str | None:
+    """Reason the baseline preflight itself failed, or None when it completed.
+
+    Recognizes both an explicit `preflight_error` field and the legacy
+    sentinel form `versions == {}` with non-package entries in `missing`
+    (e.g. `missing=["preflight did not complete"]`).
+    """
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+    if not isinstance(versions, dict):
+        return "preflight returned an invalid report"
+    if not versions and isinstance(missing, list):
+        non_pkgs = [str(m) for m in missing if str(m) not in BASELINE]
+        if non_pkgs:
+            return "; ".join(non_pkgs)
+    return None
 
 
 def _baseline_dir() -> str:
@@ -404,49 +546,84 @@ def baseline_report() -> dict:
     Runs the same isolated `--check-baseline` preflight `dda run` uses, with
     the same child env allowlist, so `dda doctor` reports the gap before the
     work starts instead of at kernel launch. Returns
-    {versions, missing, wrappers}.
+    {versions, missing, wrappers, preflight_error}.
     """
     bootstrap = str(Path(__file__).resolve().parent / "kernel_bootstrap.py")
     env = {k: os.environ[k] for k in CHILD_ENV_ALLOW if k in os.environ}
     versions, missing, wrappers = _preflight_baseline(bootstrap, env, _baseline_dir())
-    return {"versions": versions, "missing": missing, "wrappers": wrappers}
+    err = preflight_error(versions, missing)
+    return {"versions": versions, "missing": missing, "wrappers": wrappers,
+            "preflight_error": err}
 
 
 def baseline_install_argv() -> list[str]:
     """The exact command that installs the pinned set into the kernel interpreter.
 
     uv when it is on PATH (the plugin venv is uv-managed and ships no pip),
-    otherwise the interpreter's own pip.
+    otherwise the interpreter's own pip. Both enforce `--require-hashes`.
     """
     uv = shutil.which("uv")
     if uv:
-        return [uv, "pip", "install", "--python", sys.executable, "-r", str(BASELINE_LOCK)]
-    return [sys.executable, "-m", "pip", "install", "-r", str(BASELINE_LOCK)]
+        return [uv, "pip", "install", "--require-hashes", "--python", sys.executable,
+                "-r", str(BASELINE_LOCK)]
+    return [sys.executable, "-m", "pip", "install", "--require-hashes",
+            "-r", str(BASELINE_LOCK)]
 
 
-def do_baseline_install(yes: str) -> tuple[int, list[str]]:
+def do_baseline_install(yes: str, wd: Workdir | None = None) -> tuple[int, list[str]]:
     """Install the whole pinned baseline after the user's yes, then verify each package.
 
-    Partial failure stops and reports: a package still missing or off its pin
-    after the install fails the whole path, because the kernel refuses to
-    start on an incomplete stack (§10.1a). Returns (exit code, report lines).
+    Refuses while a kernel run is active (§10.1a), validates lockfile hashes,
+    runs the installer, re-checks every package, and records the yes (words,
+    target interpreter, installed versions per package) in the ledger.
+    Returns (exit code, report lines).
     """
     if not (yes or "").strip():
         raise DdaError('the install needs the user\'s yes: dda baseline install --yes "<their words>"')
+    try:
+        with kernel_active_lock():
+            pass
+    except chain.ChainBusy:
+        raise DdaError("baseline install refused while a kernel run is active; "
+                       "install is before a run, never during one (§10.1a)") from None
     pins = baseline_lock()
     argv = baseline_install_argv()
+    target_ledger = ledger.ledger_path(wd) if wd is not None else ledger.baseline_ledger()
     lines = [f"installing {len(BASELINE)} pinned baseline package(s) into {sys.executable}",
              "  " + " ".join(argv)]
+
+    def _record(versions_recorded: dict, missing_recorded: list, ok_flag: bool,
+                install_rc: int = 0, err: str | None = None) -> None:
+        chain.append(target_ledger, {
+            "type": "baseline-install",
+            "yes": yes.strip(),
+            "interpreter": sys.executable,
+            "versions": dict(versions_recorded),
+            "missing": list(missing_recorded),
+            "ok": ok_flag,
+            **({"returncode": install_rc} if install_rc else {}),
+            **({"preflight_error": err} if err else {}),
+        })
+
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
     except OSError as exc:
         lines.append(f"FAIL install did not start: {exc.strerror or exc}")
+        _record({}, [], False, install_rc=1)
         return 1, lines
     if proc.returncode != 0:
         lines.append(f"FAIL install exited {proc.returncode}; nothing was verified:")
         lines.append((proc.stderr or proc.stdout).strip()[-1500:])
-        return proc.returncode or 1, lines
+        rc = proc.returncode or 1
+        _record({}, [], False, install_rc=rc)
+        return rc, lines
     rep = baseline_report()
+    err = preflight_error(rep.get("versions"), rep.get("missing"),
+                          error=rep.get("preflight_error"))
+    if err:
+        lines.append(f"FAIL baseline preflight did not complete after install: {err}")
+        _record({}, [], False, err=err)
+        return 1, lines
     bad, drifted = [], []
     for pkg in BASELINE:
         want = pins[dist_name(pkg)]
@@ -463,6 +640,7 @@ def do_baseline_install(yes: str) -> tuple[int, list[str]]:
             bad.append(dist_name(pkg))
         elif off_pin:
             drifted.append(dist_name(pkg))
+    _record(rep.get("versions") or {}, rep.get("missing") or [], not bad)
     if bad:
         lines.append(f"baseline NOT complete: {len(bad)} of {len(BASELINE)} failed "
                      f"({', '.join(bad)}) — `dda run` will refuse to start")
@@ -501,6 +679,8 @@ def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[d
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return {}, ["preflight did not complete"], {}
     if not isinstance(payload, dict) or proc.returncode != 0 and not payload.get("missing"):
+        if isinstance(payload, dict) and payload.get("error"):
+            return {}, [f"preflight did not complete: {payload['error']}"], {}
         return {}, ["preflight did not complete"], {}
     versions = payload.get("versions")
     missing = payload.get("missing")
@@ -724,7 +904,12 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     # record. If the stack is incomplete the run is refused here, before
     # any user code executes.
     versions, missing, _wrappers = _preflight_baseline(bootstrap, env, baseline_dir)
+    err = preflight_error(versions, missing)
+    if err:
+        shutil.rmtree(ipc_dir, ignore_errors=True)
+        raise DdaError(f"dda kernel does not start: baseline preflight failed: {err} (§10.1a)")
     if missing:
+        shutil.rmtree(ipc_dir, ignore_errors=True)
         raise DdaError(f"dda kernel does not start: missing baseline packages: "
                        f"{', '.join(missing)} (§10.1a); install the pinned set: "
                        f"dda baseline install --yes \"<their words>\"")
@@ -732,9 +917,10 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     t0 = time.time()
     # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
     # so its stdio encoding is the platform locale, not necessarily UTF-8.
-    proc = subprocess.run([sys.executable, "-I", "-P", bootstrap, str(sp), *script_args],
-                          cwd=str(wd.root), env=env, capture_output=True, text=True,
-                          errors="replace")
+    with kernel_active_lock():
+        proc = subprocess.run([sys.executable, "-I", "-P", bootstrap, str(sp), *script_args],
+                              cwd=str(wd.root), env=env, capture_output=True, text=True,
+                              errors="replace")
     dt = round(time.time() - t0, 3)
     # The status file is child-writable: user code runs in the same
     # process as the bootstrap and inherits the IPC env vars, so it can
@@ -753,23 +939,11 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     # the full stack AND the (bound, trusted) child status reports no
     # unenforced native path. The child's bad news is believed (fail
     # closed); its good news is verified against the preflight.
-    unenforced: list[str] = []
-    if status_trusted and isinstance(status.get("wrappers"), dict):
-        for lib, state in status["wrappers"].items():
-            s = str(state)
-            if s.startswith("detect-only"):
-                unenforced.append(f"{lib}: {s[:120]}")
-    if unenforced:
-        net = "detect-only (unenforced native path: " + ", ".join(sorted(unenforced)) + ")"
-    elif not status_trusted:
-        net = "detect-only (kernel status untrusted)"
-    else:
-        net = "audit+wrapper-enforced"
-    child_net = status.get("network_policy") if status_trusted else None
-    if child_net and child_net != "audit+wrapper-enforced" and net == "audit+wrapper-enforced":
-        # The bound status file reports a detect-only path the parent
-        # cannot see (e.g. a runtime wrap failure): believe the bad news.
-        net = str(child_net)[:300]
+    net = network_policy_for(
+        status.get("wrappers") if status_trusted else None,
+        status_trusted=status_trusted,
+        child_policy=status.get("network_policy") if status_trusted else None,
+    )
     record = {"run_id": run_id, "variant": vid, "variant_key": reg.get("variant_key"),
               "lock_hash": lock_hash, "seed": run_seed, "python": sys.version.split()[0],
               "ipc": True, "policy_hash": policy_hash, "event_count": len(child_events),
@@ -843,7 +1017,9 @@ def do_run(wd: Workdir, vid: str, script: str, script_args: list[str], *, sessio
     return record
 
 
-__all__ = ["BASELINE", "BASELINE_LOCK", "DIST_NAMES", "dist_name", "HEADER_FIELDS", "VARIANT_LABELS", "variant_key",
-           "registrations", "find_registration", "frozen_hash", "run_entries", "locked_variant_id", "register_variant",
-           "mark_locked", "do_meta", "do_run", "baseline_versions", "baseline_lock", "baseline_report",
+__all__ = ["BASELINE", "BASELINE_LOCK", "DIST_NAMES", "dist_name", "ENFORCED_WRAPPER_PREFIXES",
+           "wrapper_gap", "wrapper_gaps", "network_policy_for", "kernel_active_lock", "HEADER_FIELDS",
+           "VARIANT_LABELS", "variant_key", "registrations", "find_registration", "frozen_hash", "run_entries",
+           "locked_variant_id", "register_variant", "mark_locked", "do_meta", "do_run", "baseline_versions",
+           "baseline_lock_entries", "baseline_lock", "preflight_error", "baseline_report",
            "baseline_install_argv", "do_baseline_install", "environment_hash"]

@@ -321,26 +321,23 @@ def cmd_report(args) -> int:
         problems = footer.check(wd, text)
         if problems:
             raise DdaError("report: footer does not verify: " + "; ".join(problems[:5]))
-    elif footer.is_short_footer(text) or not footer.check(wd, text, short=True):
-        # answer.md carries the stamped glance (short) footer — current, or
-        # stale after an amendment — or a valid full one: strip it and rebuild
-        # from a fresh full skeleton so re-running `report` is idempotent. A
-        # stale glance stamp is our own, so it is re-stamped, never refused.
-        base = footer.remove_footer(text).rstrip()
+    else:
+        problems = footer.check(wd, text)
+        if problems and not footer.is_short_footer(text):
+            # A full provenance section that does not verify: forged or
+            # tampered — never silently launder it into a fresh valid report.
+            raise DdaError("report: footer does not verify: "
+                           + "; ".join(problems[:5]))
+        # Our own glance stamp (current or stale after an amendment), or a
+        # valid full footer: rebuild it from the current lock.
         sk = footer.skeleton(wd)
         if not sk:
             raise DdaError("no lock footer available")
-        text = (base + "\n\n" + sk) if base else sk
+        text = footer.replace_footer(text, sk)
         problems = footer.check(wd, text)
         if problems:
-            raise DdaError("report: footer does not verify: " + "; ".join(problems[:5]))
-    else:
-        # A full provenance section that does not verify even as a glance
-        # footer: forged or tampered — never silently launder it into a
-        # fresh valid report.
-        problems = footer.check(wd, text)
-        raise DdaError("report: footer does not verify: "
-                       + "; ".join((problems or ["footer values do not recompute"])[:5]))
+            raise DdaError("report: footer does not verify: "
+                           + "; ".join(problems[:5]))
     # Keep the glance (short) footer on answer.md current: the G8 default
     # scope — which requires a verifiable footer on answer.md whenever it
     # exists — must see the current lock, never a stamp left from before an
@@ -352,8 +349,7 @@ def cmd_report(args) -> int:
     if stamped and (footer.extract(stamped) is None or footer.is_short_footer(stamped)):
         short_sk = footer.skeleton(wd, short=True)
         if short_sk:
-            base = footer.remove_footer(stamped).rstrip()
-            candidate = (base + "\n\n" + short_sk) if base else short_sk
+            candidate = footer.replace_footer(stamped, short_sk)
             problems = footer.check(wd, candidate, short=True)
             if problems:
                 raise DdaError("report: cannot stamp a current glance footer on answer.md: "
@@ -474,7 +470,22 @@ def cmd_doctor(args) -> int:
 
 
 def cmd_baseline(args) -> int:
-    rc, lines = kernel.do_baseline_install(args.yes)
+    wd = None
+    if args.workdir or args.milestone:
+        wd = _wd(args)
+        wd.require_initialized()
+    elif Path(os.getcwd(), ".analysis", "config.yaml").is_file():
+        wd = _wd(args)
+    else:
+        sid = os.environ.get("HERMES_SESSION_ID") or ""
+        if sid:
+            try:
+                b = binding.get_binding(sid)
+            except DdaError:
+                b = None
+            if b and b.get("workdir") and Path(b["workdir"], ".analysis", "config.yaml").is_file():
+                wd = Workdir.at(b["workdir"], b.get("milestone"))
+    rc, lines = kernel.do_baseline_install(args.yes, wd=wd)
     for line in lines:
         print(line)
     return rc
@@ -735,6 +746,8 @@ def build_parser() -> argparse.ArgumentParser:
     b = s.add_subparsers(dest="baseline_cmd", required=True)
     i = b.add_parser("install", help="install the whole pinned set after the user's yes, then verify each package")
     i.add_argument("--yes", required=True, metavar="WORDS", help="the user's words agreeing to this install")
+    i.add_argument("workdir", nargs="?")
+    i.add_argument("--milestone")
     i.set_defaults(func=cmd_baseline)
 
     s = sub.add_parser("lock", help="lock the spec (git commit + ledger entry)")
