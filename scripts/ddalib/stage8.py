@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -938,99 +939,100 @@ def do_verify(wd: Workdir) -> dict:
     seed = int(ref["seed"]) if ref and ref.get("seed") is not None else None
 
     tmp = Path(tempfile.mkdtemp(prefix="dda-verify-"))
-    before = _tracked_hashes(wd)
-    replays = []
     try:
-        r1 = _kernel.do_run(wd, vid, str(sp), [], session="", seed=seed,
-                            overlay=overlay or None, capture_dir=tmp / "r1")
-    except DdaError as exc:
+        before = _tracked_hashes(wd)
+        replays = []
+        try:
+            r1 = _kernel.do_run(wd, vid, str(sp), [], session="", seed=seed,
+                                overlay=overlay or None, capture_dir=tmp / "r1")
+        except DdaError as exc:
+            rec = {"lock_hash": comp.lock_hash, "variant": vid, "body_hash": body_hash,
+                   "tolerance_text": (tol_text or "exact").strip() or "exact", "aliases": alias_recs,
+                   "replays": replays, "agreement": None, "status": f"error: replay crashed: {exc}",
+                   "evals_matched": 0, "evals_passed": 0, "evals": [], "live_only_note": None}
+            (wd.analysis / VERIFY_JSON).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n",
+                                                  encoding="utf-8")
+            (wd.analysis / VERIFY_MD).write_text(render_verify_md(wd, rec), encoding="utf-8")
+            raise
+        mid = _tracked_hashes(wd)
+        r2 = _kernel.do_run(wd, vid, str(sp), [], session="", seed=r1["seed"],
+                            overlay=overlay or None, capture_dir=tmp / "r2")
+        after = _tracked_hashes(wd)
+
+        # Diff: full stdout + outputs/derived deltas, replay1 vs replay2.
+        s1 = (tmp / "r1" / "stdout.txt").read_bytes()
+        s2 = (tmp / "r2" / "stdout.txt").read_bytes()
+        gkind, geps = tolerance_for("stdout", glob, per_path)
+        ok_out, note_out = compare_outputs(s1, s2, gkind, geps, "stdout")
+        deltas = []
+        for rel in sorted(set(_delta(before, mid)) | set(_delta(mid, after))):
+            h1 = mid.get(rel)
+            h2 = after.get(rel)
+            deltas.append((rel, h1, h2))
+        mismatches = []
+        agreements = [f"stdout: {note_out}"]
+        if not ok_out:
+            mismatches.append(f"stdout differs beyond tolerance ({note_out})")
+        for rel, h1, h2 in deltas:
+            if h1 is None or h2 is None:
+                mismatches.append(f"{rel}: present in one replay only")
+                continue
+            if h1 == h2:
+                agreements.append(f"{rel}: byte-identical")
+                continue
+            # Both replays write the same path in place, so equal hashes mean
+            # the replays agreed; different hashes mean they did not. (Numeric
+            # tolerance across replays applies to captured stdout, above.)
+            mismatches.append(f"{rel}: bytes differ between replays")
+        # Per-replay distinct files (only in one delta side) were handled above.
+        agreement = "; ".join(agreements)
+        for rp, rr in ((r1, "r1"), (r2, "r2")):
+            replays.append({"run_id": rp["run_id"], "seed": rp["seed"],
+                            "returncode": rp["returncode"],
+                            "overlay": bool(overlay),
+                            "env_hash": rp.get("environment_hash")})
+
+        matched = match_evals(wd)
+        check_results = run_eval_checks(wd, matched)
+        evals_passed = sum(1 for e in check_results if e["status"] in ("pass", "no-check"))
+        evals_failed = [e for e in check_results if e["status"] == "fail"]
+        live_only = [a for a, r in alias_recs.items() if r.get("kind") == "live-only"]
+        live_note = None
+        if live_only and mismatches:
+            live_note = ("irreproducible: live source drifted — aliases "
+                         + ", ".join(sorted(live_only)) + " have no materialized snapshot, "
+                         "so the replay ran against live data (§10.3)")
+
+        if live_note:
+            status = "mismatch (live-only source)"
+        elif mismatches:
+            status = "mismatch: " + "; ".join(mismatches[:3])
+        else:
+            status = "reproduced within tolerance"
         rec = {"lock_hash": comp.lock_hash, "variant": vid, "body_hash": body_hash,
-               "tolerance_text": (tol_text or "exact").strip() or "exact", "aliases": alias_recs,
-               "replays": replays, "agreement": None, "status": f"error: replay crashed: {exc}",
-               "evals_matched": 0, "evals_passed": 0, "evals": [], "live_only_note": None}
+               "tolerance_text": (tol_text or "exact").strip() or "exact",
+               "tolerance": {"global": list(glob), "per_path": {k: list(v) for k, v in per_path.items()}},
+               "aliases": alias_recs, "replays": replays,
+               "stdout_note": note_out,
+               "agreement": agreement if not mismatches else None,
+               "mismatches": mismatches,
+               "status": status,
+               "evals_matched": len(matched), "evals_passed": evals_passed,
+               "evals": [{"case": m["case"], "bound": m["bound"], "verified": m["verified"],
+                          "case_hash": m["case_hash"],
+                          "status": (next((c["status"] for c in check_results if c["case"] == m["case"]), "?")),
+                          "note": (next((c["note"] for c in check_results if c["case"] == m["case"]), ""))}
+                         for m in matched],
+               "live_only_note": live_note}
         (wd.analysis / VERIFY_JSON).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n",
                                               encoding="utf-8")
         (wd.analysis / VERIFY_MD).write_text(render_verify_md(wd, rec), encoding="utf-8")
-        raise
-    mid = _tracked_hashes(wd)
-    r2 = _kernel.do_run(wd, vid, str(sp), [], session="", seed=r1["seed"],
-                        overlay=overlay or None, capture_dir=tmp / "r2")
-    after = _tracked_hashes(wd)
-
-    # Diff: full stdout + outputs/derived deltas, replay1 vs replay2.
-    s1 = (tmp / "r1" / "stdout.txt").read_bytes()
-    s2 = (tmp / "r2" / "stdout.txt").read_bytes()
-    gkind, geps = tolerance_for("stdout", glob, per_path)
-    ok_out, note_out = compare_outputs(s1, s2, gkind, geps, "stdout")
-    deltas = []
-    for rel in sorted(set(_delta(before, mid)) | set(_delta(mid, after))):
-        h1 = mid.get(rel)
-        h2 = after.get(rel)
-        deltas.append((rel, h1, h2))
-    mismatches = []
-    agreements = [f"stdout: {note_out}"]
-    if not ok_out:
-        mismatches.append(f"stdout differs beyond tolerance ({note_out})")
-    for rel, h1, h2 in deltas:
-        if h1 is None or h2 is None:
-            mismatches.append(f"{rel}: present in one replay only")
-            continue
-        if h1 == h2:
-            agreements.append(f"{rel}: byte-identical")
-            continue
-        # Both replays write the same path in place, so equal hashes mean
-        # the replays agreed; different hashes mean they did not. (Numeric
-        # tolerance across replays applies to captured stdout, above.)
-        mismatches.append(f"{rel}: bytes differ between replays")
-    # Per-replay distinct files (only in one delta side) were handled above.
-    agreement = "; ".join(agreements)
-    for rp, rr in ((r1, "r1"), (r2, "r2")):
-        replays.append({"run_id": rp["run_id"], "seed": rp["seed"],
-                        "returncode": rp["returncode"],
-                        "overlay": bool(overlay),
-                        "env_hash": rp.get("environment_hash")})
-
-    matched = match_evals(wd)
-    check_results = run_eval_checks(wd, matched)
-    evals_passed = sum(1 for e in check_results if e["status"] in ("pass", "no-check"))
-    evals_failed = [e for e in check_results if e["status"] == "fail"]
-    live_only = [a for a, r in alias_recs.items() if r.get("kind") == "live-only"]
-    live_note = None
-    if live_only and mismatches:
-        live_note = ("irreproducible: live source drifted — aliases "
-                     + ", ".join(sorted(live_only)) + " have no materialized snapshot, "
-                     "so the replay ran against live data (§10.3)")
-
-    if live_note:
-        status = "mismatch (live-only source)"
-    elif mismatches:
-        status = "mismatch: " + "; ".join(mismatches[:3])
-    else:
-        status = "reproduced within tolerance"
-    rec = {"lock_hash": comp.lock_hash, "variant": vid, "body_hash": body_hash,
-           "tolerance_text": (tol_text or "exact").strip() or "exact",
-           "tolerance": {"global": list(glob), "per_path": {k: list(v) for k, v in per_path.items()}},
-           "aliases": alias_recs, "replays": replays,
-           "stdout_note": note_out,
-           "agreement": agreement if not mismatches else None,
-           "mismatches": mismatches,
-           "status": status,
-           "evals_matched": len(matched), "evals_passed": evals_passed,
-           "evals": [{"case": m["case"], "bound": m["bound"], "verified": m["verified"],
-                      "case_hash": m["case_hash"],
-                      "status": (next((c["status"] for c in check_results if c["case"] == m["case"]), "?")),
-                      "note": (next((c["note"] for c in check_results if c["case"] == m["case"]), ""))}
-                     for m in matched],
-           "live_only_note": live_note}
-    (wd.analysis / VERIFY_JSON).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n",
-                                          encoding="utf-8")
-    (wd.analysis / VERIFY_MD).write_text(render_verify_md(wd, rec), encoding="utf-8")
-    from . import lineage as _lineage
-    _lineage.stage_event(wd, "verify", lock_hash=comp.lock_hash,
-                         version=lock.get("version"), variant=vid, status=status)
-    import shutil
-    shutil.rmtree(tmp, ignore_errors=True)
-    return rec
+        from . import lineage as _lineage
+        _lineage.stage_event(wd, "verify", lock_hash=comp.lock_hash,
+                             version=lock.get("version"), variant=vid, status=status)
+        return rec
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 __all__ = ["do_profile", "do_verify", "load_profile", "load_verify", "match_evals",
