@@ -19,11 +19,11 @@ from .layout import DdaError, Workdir
 TYPES = ("fix", "call")
 
 
-def log_path(wd: Workdir):
-    return wd.analysis / "deviations.jsonl"
+def log_path(workdir: Workdir):
+    return workdir.analysis / "deviations.jsonl"
 
 
-def append(wd: Workdir, kind: str, what: str, why: str, step: str | None = None,
+def append(workdir: Workdir, kind: str, what_happened: str, reason: str, step: str | None = None,
            commit: bool = True) -> dict:
     """Append one entry. `kind` is `fix` (a repair) or `call` (a judgment call).
 
@@ -33,53 +33,53 @@ def append(wd: Workdir, kind: str, what: str, why: str, step: str | None = None,
     """
     if kind not in TYPES:
         raise DdaError(f"deviation type must be one of {', '.join(TYPES)}, got {kind!r}")
-    what = " ".join(str(what or "").split())
-    why = " ".join(str(why or "").split())
-    if not what or not why:
+    what_happened = " ".join(str(what_happened or "").split())
+    reason = " ".join(str(reason or "").split())
+    if not what_happened or not reason:
         raise DdaError("a deviation needs what happened (--why too): the record is the point")
     from . import approvals as _approvals
-    wd.require_initialized()
-    lock = lockstate.read_lock(wd) or {}
-    rec = {"type": kind, "what": what[:500], "why": why[:500],
-           "plan": (_approvals.current_digest(wd, "plan") or "")[:16],
+    workdir.require_initialized()
+    lock = lockstate.read_lock(workdir) or {}
+    deviation_record = {"type": kind, "what": what_happened[:500], "why": reason[:500],
+           "plan": (_approvals.current_digest(workdir, "plan") or "")[:16],
            "lock": str(lock.get("lock_hash") or "")[:16],
            "session": os.environ.get("HERMES_SESSION_ID") or ""}
     if step:
-        rec["step"] = str(step).upper()[:8]
-    chain.append(log_path(wd), rec)
+        deviation_record["step"] = str(step).upper()[:8]
+    chain.append(log_path(workdir), deviation_record)
     if commit:
-        _commit(wd, rec)
-    return rec
+        _commit(workdir, deviation_record)
+    return deviation_record
 
 
-def _commit(wd: Workdir, rec: dict) -> None:
+def _commit(workdir: Workdir, deviation_record: dict) -> None:
     """Commit the entry so evidence stays in git history and G9 sees a clean tree."""
     from . import ledger as _ledger
     try:
-        if not _ledger.in_git_repo(wd.root):
+        if not _ledger.in_git_repo(workdir.root):
             return
-        _ledger.git_commit(wd.root, [log_path(wd)],
-                           f"dda deviation {rec['type']}: {rec['what'][:80]}",
-                           trailers=_ledger.chain_head_trailers(wd))
+        _ledger.git_commit(workdir.root, [log_path(workdir)],
+                           f"dda deviation {deviation_record['type']}: {deviation_record['what'][:80]}",
+                           trailers=_ledger.chain_head_trailers(workdir))
     except (DdaError, OSError):
         pass  # the entry is chained; the commit is best effort
 
 
-def read(wd: Workdir) -> list[dict]:
-    return chain.read_records(log_path(wd))
+def read(workdir: Workdir) -> list[dict]:
+    return chain.read_records(log_path(workdir))
 
 
-def lines(wd: Workdir) -> list[str]:
+def lines(workdir: Workdir) -> list[str]:
     """One report line per entry: when, what, and the plan digest it belongs to."""
     out = []
-    for r in read(wd):
-        if r.get("__corrupt__"):
+    for entry in read(workdir):
+        if entry.get("__corrupt__"):
             out.append("- unreadable deviation entry (the chain does not verify)")
             continue
-        step = f" [{r['step']}]" if r.get("step") else ""
-        out.append(f"- {r.get('t', 'time unrecorded')}{step} {r.get('type')}: "
-                   f"{r.get('what')} — why: {r.get('why')} "
-                   f"(plan {r.get('plan') or 'none'})")
+        step = f" [{entry['step']}]" if entry.get("step") else ""
+        out.append(f"- {entry.get('t', 'time unrecorded')}{step} {entry.get('type')}: "
+                   f"{entry.get('what')} — why: {entry.get('why')} "
+                   f"(plan {entry.get('plan') or 'none'})")
     return out
 
 
