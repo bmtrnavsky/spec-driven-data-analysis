@@ -90,6 +90,10 @@ class TestCaseCollidingSources(Base):
         cfg = cfg.replace("publish_channels:",
                           f'  returns:\n    paths: ["{upper.as_posix()}"]\npublish_channels:', 1)
         self.wd.config_path.write_text(cfg, encoding="utf-8")
+        spec = self.wd.spec_path.read_text(encoding="utf-8")
+        self.assertIn("## Metrics", spec)
+        spec = spec.replace("## Metrics", "- `returns` — returns table\n\n## Metrics", 1)
+        self.wd.spec_path.write_text(spec, encoding="utf-8", newline="\n")
         self.lock()
         prof = self.profile()
         self.register("v1", header={"population": "all", "model": "diff"})
