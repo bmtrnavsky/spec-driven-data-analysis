@@ -43,60 +43,60 @@ LINEAGE_LOG = "lineage.jsonl"
 LOCK_EVENT = ("lock", "amendment")
 
 
-def lineage_log(wd: Workdir) -> Path:
-    return wd.analysis / LINEAGE_LOG
+def lineage_log(workdir: Workdir) -> Path:
+    return workdir.analysis / LINEAGE_LOG
 
 
-def events(wd: Workdir) -> list[dict]:
+def events(workdir: Workdir) -> list[dict]:
     """All lineage records in chain order (empty when nothing staged yet)."""
     try:
-        return chain.read_records(lineage_log(wd))
+        return chain.read_records(lineage_log(workdir))
     except OSError:
         return []
 
 
-def lineage_id_of(wd: Workdir) -> str | None:
+def lineage_id_of(workdir: Workdir) -> str | None:
     """The lineage id: lock hash of the first lock/amendment record.
 
     Prefers the lineage chain itself; bootstraps from the ledger for
     workdirs locked before lineage staging existed.
     """
-    for rec in events(wd):
-        if rec.get("type") in LOCK_EVENT and rec.get("lineage_id"):
-            return rec["lineage_id"]
+    for lineage_record in events(workdir):
+        if lineage_record.get("type") in LOCK_EVENT and lineage_record.get("lineage_id"):
+            return lineage_record["lineage_id"]
     try:
         from . import ledger as _ledger
-        for rec in chain.read_records(_ledger.ledger_path(wd)):
-            if rec.get("type") in LOCK_EVENT and rec.get("lock_hash"):
-                return rec["lock_hash"]
+        for ledger_record in chain.read_records(_ledger.ledger_path(workdir)):
+            if ledger_record.get("type") in LOCK_EVENT and ledger_record.get("lock_hash"):
+                return ledger_record["lock_hash"]
     except OSError:
         pass
     return None
 
 
-def stage_event(wd: Workdir, event: str, *, lock_hash: str, version: int, **fields) -> dict:
+def stage_event(workdir: Workdir, event: str, *, lock_hash: str, version: int, **fields) -> dict:
     """Stage one lineage event. Returns the stored record (with seq)."""
-    lid = lineage_id_of(wd)
-    rec = {"type": event, "lineage_id": lid or lock_hash,
+    existing_lineage_id = lineage_id_of(workdir)
+    event_record = {"type": event, "lineage_id": existing_lineage_id or lock_hash,
            "lock_epoch": version, "lock_hash": lock_hash, **fields}
-    return chain.append(lineage_log(wd), rec)
+    return chain.append(lineage_log(workdir), event_record)
 
 
-def review_calls(wd: Workdir, stage: str, round: str | None = None) -> list[dict]:
+def review_calls(workdir: Workdir, stage: str, round: str | None = None) -> list[dict]:
     """Goldfish review events for `stage` (optionally one round), all epochs."""
-    out = [e for e in events(wd)
+    matching_calls = [e for e in events(workdir)
            if e.get("type") == "review" and e.get("stage") == stage]
     if round is not None:
-        out = [e for e in out if str(e.get("round")) == str(round)]
-    return out
+        matching_calls = [e for e in matching_calls if str(e.get("round")) == str(round)]
+    return matching_calls
 
 
-def base_round(r: str) -> str:
+def base_round(round_id: str) -> str:
     """Epoch suffix off: ``1@2`` -> ``1``."""
-    return str(r).split("@", 1)[0]
+    return str(round_id).split("@", 1)[0]
 
 
-def _post_data_amendment_epoch(wd: Workdir) -> int | None:
+def _post_data_amendment_epoch(workdir: Workdir) -> int | None:
     """Version of the latest post-data amendment, else None.
 
     Exposure only grows within a lineage (runs/audit only append), so the
@@ -105,15 +105,15 @@ def _post_data_amendment_epoch(wd: Workdir) -> int | None:
     """
     try:
         from . import ledger as _ledger
-        last = _ledger.last_lock_record(wd)
+        last_lock_record = _ledger.last_lock_record(workdir)
     except OSError:
         return None
-    if last and last.get("type") == "amendment" and last.get("post_data"):
-        return last.get("version")
+    if last_lock_record and last_lock_record.get("type") == "amendment" and last_lock_record.get("post_data"):
+        return last_lock_record.get("version")
     return None
 
 
-def due_teardown_rounds(wd: Workdir, comp) -> tuple[list[str], bool]:
+def due_teardown_rounds(workdir: Workdir, lock_components) -> tuple[list[str], bool]:
     """Teardown rounds due at the current epoch.
 
     Post-data amendment at DECIDE+: rounds 1 and 3 are re-due as new
@@ -121,19 +121,19 @@ def due_teardown_rounds(wd: Workdir, comp) -> tuple[list[str], bool]:
     visible and must be answered (gates7).
     """
     from . import review as _review
-    rounds, need = _review.rounds_for("teardown", comp.tier, comp.rung)
-    if need and comp.tier in ("DECIDE", "PUBLISH"):
-        epoch = _post_data_amendment_epoch(wd)
-        if epoch is not None and isinstance(comp.lock_hash, str):
-            cur = None
+    rounds, need_goldfish = _review.rounds_for("teardown", lock_components.tier, lock_components.rung)
+    if need_goldfish and lock_components.tier in ("DECIDE", "PUBLISH"):
+        amendment_epoch = _post_data_amendment_epoch(workdir)
+        if amendment_epoch is not None and isinstance(lock_components.lock_hash, str):
+            current_version = None
             try:
                 from . import lockstate as _lockstate
-                cur = (_lockstate.read_lock(wd) or {}).get("version")
+                current_version = (_lockstate.read_lock(workdir) or {}).get("version")
             except Exception:
-                cur = None
-            n = cur if isinstance(cur, int) else epoch
-            rounds = [f"{r}@{n}" if r in ("1", "3") else r for r in rounds]
-    return rounds, need
+                current_version = None
+            active_epoch = current_version if isinstance(current_version, int) else amendment_epoch
+            rounds = [f"{r}@{active_epoch}" if r in ("1", "3") else r for r in rounds]
+    return rounds, need_goldfish
 
 
 def lineage(wd: Workdir) -> dict:
