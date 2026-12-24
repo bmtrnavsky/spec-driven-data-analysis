@@ -47,8 +47,8 @@ class Ctx:
         self.call_id = extra.get("tool_call_id") or payload.get("tool_call_id")
         self.event = payload.get("hook_event_name") or "pre_tool_call"
         self.tool = payload.get("tool_name") or ""
-        ti = payload.get("tool_input")
-        self.tool_input = ti if isinstance(ti, dict) else ({"value": ti} if ti is not None else {})
+        raw_tool_input = payload.get("tool_input")
+        self.tool_input = raw_tool_input if isinstance(raw_tool_input, dict) else ({"value": raw_tool_input} if raw_tool_input is not None else {})
         self.view = ToolView(self.tool, self.tool_input, payload.get("cwd"))
         self._roots = None
         self.config_error = None
@@ -59,41 +59,41 @@ class Ctx:
         Falls back to the registry copy if config.yaml does not parse (fail toward blocking)."""
         if self._roots is None:
             try:
-                raw = load_config(self.wd)["data_roots"]
+                raw_roots = load_config(self.wd)["data_roots"]
             except DdaError as exc:
                 self.config_error = str(exc)
                 from .binding import read_registry
-                entries = read_registry()["workdirs"]
-                entry = entries.get(self.wd.id)
-                if not isinstance(entry, dict):
-                    for wid, w in entries.items():
-                        if isinstance(w, dict) and workdir_matches(self.wd, wid, w.get("path")):
-                            entry = w
+                registered_workdirs = read_registry()["workdirs"]
+                workdir_entry = registered_workdirs.get(self.wd.id)
+                if not isinstance(workdir_entry, dict):
+                    for workdir_id, candidate_entry in registered_workdirs.items():
+                        if isinstance(candidate_entry, dict) and workdir_matches(self.wd, workdir_id, candidate_entry.get("path")):
+                            workdir_entry = candidate_entry
                             break
-                raw = (entry or {}).get("roots") or {}
-            self._roots = resolve_roots(raw, self.wd.root)
+                raw_roots = (workdir_entry or {}).get("roots") or {}
+            self._roots = resolve_roots(raw_roots, self.wd.root)
         return self._roots
 
 
-def resolve_roots(raw: dict, base: Path) -> dict:
-    out = {}
-    for alias, loc in raw.items():
-        if not isinstance(loc, dict):
+def resolve_roots(raw_roots: dict, base_dir: Path) -> dict:
+    resolved_roots = {}
+    for alias, locator in raw_roots.items():
+        if not isinstance(locator, dict):
             continue
-        loc = dict(loc)
-        loc["paths"] = [canon(p, str(base)) or norm_text(p) for p in loc.get("paths") or []]
-        out[alias] = loc
-    return out
+        locator = dict(locator)
+        locator["paths"] = [canon(p, str(base_dir)) or norm_text(p) for p in locator.get("paths") or []]
+        resolved_roots[alias] = locator
+    return resolved_roots
 
 
 def heartbeat(ctx: Ctx, decision: str, spill: bool) -> bool:
     """Append this hook's heartbeat line. Returns False when the log was busy and not spilled."""
-    rec = {"type": "hook", "hook": ctx.hook, "event": ctx.event, "session": ctx.session, "call": ctx.call_id,
+    heartbeat_record = {"type": "hook", "hook": ctx.hook, "event": ctx.event, "session": ctx.session, "call": ctx.call_id,
            "tool": ctx.tool, "decision": decision, "workdir_id": ctx.wd.id}
     if ctx.binding.get("parent"):
-        rec["parent"] = ctx.binding["parent"]
+        heartbeat_record["parent"] = ctx.binding["parent"]
     try:
-        chain.append(ledger.heartbeat_log(ctx.session), rec, spill_on_busy=spill)
+        chain.append(ledger.heartbeat_log(ctx.session), heartbeat_record, spill_on_busy=spill)
         return True
     except chain.ChainBusy:
         return False
@@ -114,16 +114,16 @@ def is_clean_dda(ctx: Ctx) -> bool:
 def _dda_words(tool_input: dict | None) -> list[str]:
     """Tokens after `dda` in a terminal tool_input; [] when it is not a dda command."""
     import shlex
-    cmd = (tool_input if isinstance(tool_input, dict) else {}).get("command") or ""
+    command = (tool_input if isinstance(tool_input, dict) else {}).get("command") or ""
     try:
-        toks = [t.strip("\"'") for t in shlex.split(cmd, posix=False)]
+        tokens = [t.strip("\"'") for t in shlex.split(command, posix=False)]
     except ValueError:
         return []
-    base = lambda t: re.split(r"[\\/]", t)[-1].lower()  # noqa: E731
-    if toks and base(toks[0]).startswith("dda"):
-        return toks[1:]
-    if len(toks) > 1 and base(toks[1]) == "dda.py":
-        return toks[2:]
+    basename_lower = lambda t: re.split(r"[\\/]", t)[-1].lower()  # noqa: E731
+    if tokens and basename_lower(tokens[0]).startswith("dda"):
+        return tokens[1:]
+    if len(tokens) > 1 and basename_lower(tokens[1]) == "dda.py":
+        return tokens[2:]
     return []
 
 
@@ -136,19 +136,19 @@ def _home_spellings() -> list[str]:
 
 
 def protected_home_mentioned(view: ToolView) -> list[str]:
-    home = canonical_path(dda_home()).lower()
-    homes = _home_spellings()
-    hits = sorted({p for p in view.paths if any(under(p, h) for h in homes)})
-    if not hits and (any(h in view.blob for h in homes) or ".hermes/dda" in view.blob
+    canonical_home = canonical_path(dda_home()).lower()
+    home_spellings = _home_spellings()
+    hits = sorted({p for p in view.paths if any(under(p, h) for h in home_spellings)})
+    if not hits and (any(h in view.blob for h in home_spellings) or ".hermes/dda" in view.blob
                      or ".hermes-home/dda" in view.blob or "dda_home" in view.blob):
-        hits = [home]
+        hits = [canonical_home]
     return hits
 
 
 def plugin_code_mentioned(view: ToolView) -> list[str]:
-    repo = canonical_path(REPO_ROOT).lower()
-    targets = [repo + "/hooks", repo + "/scripts"]
-    return sorted(p for p in view.paths if any(under(p, t) for t in targets))
+    repo_root_lower = canonical_path(REPO_ROOT).lower()
+    protected_dirs = [repo_root_lower + "/hooks", repo_root_lower + "/scripts"]
+    return sorted(p for p in view.paths if any(under(p, t) for t in protected_dirs))
 
 
 # ---------- human-only subcommands (§6.0) ----------
@@ -160,9 +160,9 @@ def human_only_block(ctx: Ctx) -> tuple[dict, int] | None:
     release itself is ledgered (binding.release) and only a human runs it.
     Checked before the clean-dda passthrough in every blocking hook.
     """
-    hit = human_only_violation(ctx.view)
-    if hit:
-        return block(f"dda {hit} from an agent tool call is blocked (human-only, §6.0). Ask the user to run it "
+    violation = human_only_violation(ctx.view)
+    if violation:
+        return block(f"dda {violation} from an agent tool call is blocked (human-only, §6.0). Ask the user to run it "
                      "in their own terminal; the release is ledgered with the sessions it unbinds.")
     return None
 
@@ -170,12 +170,12 @@ def human_only_block(ctx: Ctx) -> tuple[dict, int] | None:
 # ---------- lockguard (§6.1) ----------
 
 def lockguard(ctx: Ctx) -> tuple[dict, int]:
-    hb = human_only_block(ctx)
-    if hb:
-        return hb
-    sig = signing_violation(ctx.view)
-    if sig:
-        return block(f"dda lockguard: {sig} is human-only (§4.5). An approval is your yes in chat, recorded "
+    human_only_result = human_only_block(ctx)
+    if human_only_result:
+        return human_only_result
+    signing_issue = signing_violation(ctx.view)
+    if signing_issue:
+        return block(f"dda lockguard: {signing_issue} is human-only (§4.5). An approval is your yes in chat, recorded "
                      "with `dda approve --yes` in your own terminal; dda's own commits never sign.")
     if is_clean_dda(ctx):
         return allow()
@@ -183,40 +183,40 @@ def lockguard(ctx: Ctx) -> tuple[dict, int]:
         return allow()  # writing is not reading; rawguard/evidenceguard/defguard judge writes
     roots = ctx.roots
     aliases = referenced_aliases(ctx.view, roots)
-    state, detail, lock = lockstate.quick_status(ctx.wd)
+    state, detail, spec_lock_record = lockstate.quick_status(ctx.wd)
     if state == "none":
-        derived = [p for p in ("derived", "outputs", "reports") if ctx.view.mentions_path(str(ctx.wd.root / p))]
-        if derived and not aliases:
-            return block(f"dda lockguard: before lock, {', '.join(d + '/' for d in derived)} count as data roots "
+        derived_dirs = [p for p in ("derived", "outputs", "reports") if ctx.view.mentions_path(str(ctx.wd.root / p))]
+        if derived_dirs and not aliases:
+            return block(f"dda lockguard: before lock, {', '.join(d + '/' for d in derived_dirs)} count as data roots "
                          "(earlier results from these sources, §4.1). Lock the spec first (`dda lock`), or declare "
                          "what you already saw under '## Prior exposure'.")
     if not aliases:
         return allow()
-    names = ", ".join(sorted(aliases))
-    cfg_note = f" (config.yaml did not parse: {ctx.config_error}; using the registered roots)" if ctx.config_error else ""
+    alias_list = ", ".join(sorted(aliases))
+    config_error_note = f" (config.yaml did not parse: {ctx.config_error}; using the registered roots)" if ctx.config_error else ""
     if state == "none":
-        return block(f"dda lockguard: this call touches data root(s) {names} before the spec is locked{cfg_note}. "
+        return block(f"dda lockguard: this call touches data root(s) {alias_list} before the spec is locked{config_error_note}. "
                      "Lock the spec (`dda lock`). Before lock the only allowed access is `dda meta <alias>` "
                      "(names, types, counts — no values, §3.3).")
     if state == "tampered":
         return block(f"dda lockguard: lock state tampered ({detail}). Stop and ask (§3.2 case 8); "
                      "`dda verify-chain` shows what changed.")
     if state == "config-changed":
-        return block(f"dda lockguard: config.yaml changed since lock v{lock['version']}; data reads stay blocked. "
+        return block(f"dda lockguard: config.yaml changed since lock v{spec_lock_record['version']}; data reads stay blocked. "
                      "Re-lock as an amendment (`dda lock --amend \"<reason>\"`); the new config needs your "
                      "recorded chat yes (`dda approve config --yes \"...\"` in your own terminal).")
     if state != "valid":
         return block(f"dda lockguard: {detail}. Re-lock after your spec edit "
                      "(`dda lock --amend \"<reason>\"`); data reads require hash(spec.md) == lock hash (§3.1).")
-    unlocked = sorted(aliases - set(lock.get("aliases") or []))
-    if unlocked:
-        return block(f"dda lockguard: data root(s) {', '.join(unlocked)} are not in the locked spec "
-                     f"(lock v{lock['version']} lists {', '.join(lock.get('aliases') or []) or 'none'}). "
+    unlocked_aliases = sorted(aliases - set(spec_lock_record.get("aliases") or []))
+    if unlocked_aliases:
+        return block(f"dda lockguard: data root(s) {', '.join(unlocked_aliases)} are not in the locked spec "
+                     f"(lock v{spec_lock_record['version']} lists {', '.join(spec_lock_record.get('aliases') or []) or 'none'}). "
                      "Add them under '## Data sources' and re-lock as an amendment.")
     via_connector = connector_aliases(ctx.view, roots)
-    direct = aliases - via_connector
-    if direct or ctx.tool in _DIRECT_READERS:
-        return block(f"dda lockguard: after lock, data root(s) {', '.join(sorted(direct or aliases))} are read only "
+    direct_aliases = aliases - via_connector
+    if direct_aliases or ctx.tool in _DIRECT_READERS:
+        return block(f"dda lockguard: after lock, data root(s) {', '.join(sorted(direct_aliases or aliases))} are read only "
                      "through the kernel runner or a declared connector tool. Use `dda run` "
                      "(direct reads bypass masking and the audit log, §6.1, §10.2).")
     return allow()
@@ -225,11 +225,11 @@ def lockguard(ctx: Ctx) -> tuple[dict, int]:
 # ---------- evidenceguard (§6.2) ----------
 
 def _frozen_variant(ctx: Ctx, tail: str) -> bool:
-    m = re.match(r"^variants/([^/]+)\.(?:py|sql)$", tail)
-    if not m:
+    variant_match = re.match(r"^variants/([^/]+)\.(?:py|sql)$", tail)
+    if not variant_match:
         return False
-    vid = m.group(1)
-    return any(r.get("variant") == vid and r.get("frozen_hash") for r in chain.read_records(ledger.specs_tried(ctx.wd)))
+    variant_id = variant_match.group(1)
+    return any(r.get("variant") == variant_id and r.get("frozen_hash") for r in chain.read_records(ledger.specs_tried(ctx.wd)))
 
 
 # ---------- git-operation parsing (N10) ----------
@@ -255,44 +255,44 @@ def _git_invocations(code: str) -> list[list[str]]:
     `git -c k=v` / `git -C dir` globals, and `subprocess`-style list
     spellings (`["git", "clean", ...]`) by cleaning each token.
     """
-    invs: list[list[str]] = []
-    for seg in re.split(r"[;&|\n]+", code):
+    invocations: list[list[str]] = []
+    for segment in re.split(r"[;&|\n]+", code):
         try:
-            toks = [t.strip("\"'") for t in shlex.split(seg, posix=False)]
+            tokens = [t.strip("\"'") for t in shlex.split(segment, posix=False)]
         except ValueError:
-            toks = seg.split()
-        toks = [_clean_tok(t) for t in toks if _clean_tok(t)]
+            tokens = segment.split()
+        tokens = [_clean_tok(t) for t in tokens if _clean_tok(t)]
         # A shell wrapper keeps its quoted argument as one token
         # ("bash -c 'git clean -fdx'"), so re-parse any token that still holds
         # a whole command line; otherwise the wrapper hides the git op. No name
         # sniffing here: `GIT`, `GIT.EXE` and `g""it` are all git.
-        for t in [t for t in toks if " " in t]:
-            invs.extend(_git_invocations(t))
+        for t in [t for t in tokens if " " in t]:
+            invocations.extend(_git_invocations(t))
         # Name match ignores case, path, .exe and empty shell quotes (`g""it`).
-        base = lambda t: re.split(r"[\\/]", t)[-1].lower().replace('"', "").replace("'", "")  # noqa: E731
-        idx = next((i for i, t in enumerate(toks) if base(t) in ("git", "git.exe")), None)
-        if idx is None:
+        basename_lower = lambda t: re.split(r"[\\/]", t)[-1].lower().replace('"', "").replace("'", "")  # noqa: E731
+        git_idx = next((i for i, t in enumerate(tokens) if basename_lower(t) in ("git", "git.exe")), None)
+        if git_idx is None:
             continue
         args: list[str] = []
-        skip = False
-        for t in toks[idx + 1:]:
-            if skip:
-                skip = False
+        skip_next = False
+        for token in tokens[git_idx + 1:]:
+            if skip_next:
+                skip_next = False
                 continue
-            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", token):
                 continue  # VAR=val env prefix
-            if t in _GIT_SKIP_NEXT:
-                skip = True
+            if token in _GIT_SKIP_NEXT:
+                skip_next = True
                 continue
-            if t == "-c" or t.startswith("--config-env"):
-                if t == "-c":
-                    skip = True
+            if token == "-c" or token.startswith("--config-env"):
+                if token == "-c":
+                    skip_next = True
                 continue
-            if t.startswith("-") and "=" in t:
+            if token.startswith("-") and "=" in token:
                 continue  # --git-dir=x style global
-            args.append(t)
-        invs.append(args)
-    return invs
+            args.append(token)
+        invocations.append(args)
+    return invocations
 
 
 def _git_op_verdict(code: str) -> tuple[str, str] | None:
@@ -307,66 +307,66 @@ def _git_op_verdict(code: str) -> tuple[str, str] | None:
     for args in _git_invocations(code):
         if not args:
             continue
-        sub = args[0].lower()
-        rest = args[1:]
-        if sub == "clean":
+        subcommand = args[0].lower()
+        subcommand_args = args[1:]
+        if subcommand == "clean":
             if any(f == "-f" or (f.startswith("-") and not f.startswith("--") and "f" in f)
-                   or f in ("--force",) for f in rest if f.startswith("-")):
+                   or f in ("--force",) for f in subcommand_args if f.startswith("-")):
                 return ("block", "dda evidenceguard: `git clean -f*` deletes untracked evidence chains "
                                  "(runs.log, reviews, lineage) outside git history; restore via the dda "
                                  "ledger instead (§3.2 case 8).")
-        elif sub == "stash":
-            sub2 = rest[0].lower() if rest and not rest[0].startswith("-") else None
-            if sub2 in _GIT_STASH_DESTRUCTIVE:
-                return ("block", f"dda evidenceguard: `git stash{' ' + sub2 if sub2 else ''}` "
+        elif subcommand == "stash":
+            stash_subcommand = subcommand_args[0].lower() if subcommand_args and not subcommand_args[0].startswith("-") else None
+            if stash_subcommand in _GIT_STASH_DESTRUCTIVE:
+                return ("block", f"dda evidenceguard: `git stash{' ' + stash_subcommand if stash_subcommand else ''}` "
                                  "moves evidence chains (tracked and untracked) out of the workdir; "
                                  "a later apply/pop restores a stale prefix that fails closed (§3.2 case 8).")
-        elif sub == "reset":
-            if any(f in ("--hard", "--merge", "--keep") for f in rest):
+        elif subcommand == "reset":
+            if any(f in ("--hard", "--merge", "--keep") for f in subcommand_args):
                 return ("block", "dda evidenceguard: `git reset --hard/--merge/--keep` drops commits and "
                                  "rewrites tracked evidence to an older prefix; it fails closed (§3.2 case 8).")
-        elif sub in ("checkout", "restore"):
-            pathspec = False
-            if "--" in rest:
-                pathspec = bool(rest[rest.index("--") + 1:])
-            elif sub == "restore" and any(not p.startswith("-") for p in rest):
-                pathspec = True
-            elif sub == "checkout" and sum(1 for p in rest if not p.startswith("-")) >= 2:
-                pathspec = True  # `git checkout <rev> <path>` (old-style, no --)
-            if pathspec:
-                return ("block", f"dda evidenceguard: `git {sub}` with a pathspec restores tracked files "
+        elif subcommand in ("checkout", "restore"):
+            has_pathspec = False
+            if "--" in subcommand_args:
+                has_pathspec = bool(subcommand_args[subcommand_args.index("--") + 1:])
+            elif subcommand == "restore" and any(not p.startswith("-") for p in subcommand_args):
+                has_pathspec = True
+            elif subcommand == "checkout" and sum(1 for p in subcommand_args if not p.startswith("-")) >= 2:
+                has_pathspec = True  # `git checkout <rev> <path>` (old-style, no --)
+            if has_pathspec:
+                return ("block", f"dda evidenceguard: `git {subcommand}` with a pathspec restores tracked files "
                                  "to an older revision; evidence must only move forward (§3.2 case 8).")
-        elif sub in _GIT_REWRITE_SUBS:
-            return ("warn", f"dda evidenceguard: `git {sub}` rewrites history; recorded in lineage "
+        elif subcommand in _GIT_REWRITE_SUBS:
+            return ("warn", f"dda evidenceguard: `git {subcommand}` rewrites history; recorded in lineage "
                             "— bound evals stay bound through the approvals index (N7).")
-        elif sub == "commit" and any(a == "--amend" for a in rest):
+        elif subcommand == "commit" and any(a == "--amend" for a in subcommand_args):
             return ("warn", "dda evidenceguard: `git commit --amend` rewrites the approval/lock commit; "
                             "recorded in lineage — bound evals stay bound through the approvals index (N7).")
     return None
 
 
 def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
-    hb = human_only_block(ctx)
-    if hb:
-        return hb
+    human_only_result = human_only_block(ctx)
+    if human_only_result:
+        return human_only_result
     if is_clean_dda(ctx):
         return allow()
     view = ctx.view
     code = "\n".join(view.texts) if ctx.tool in CODE_TOOLS else ""
     gv = _git_op_verdict(code) if code else None
     if gv is not None:
-        kind, msg = gv
-        if kind == "block":
-            return block(msg)
+        verdict_kind, verdict_message = gv
+        if verdict_kind == "block":
+            return block(verdict_message)
         # Rewrite op (rebase, amend, update-ref, filter-branch): allow but
         # leave a lineage event so the rewrite stays visible to the gates.
         try:
             from . import lineage as _lineage, lockstate as _lockstate
-            lock = _lockstate.read_lock(ctx.wd) or {}
+            spec_lock_record = _lockstate.read_lock(ctx.wd) or {}
             _lineage.stage_event(ctx.wd, "git-rewrite",
-                                 lock_hash=lock.get("lock_hash") or "",
-                                 version=lock.get("version") or 0,
-                                 command=code[:300], note=msg)
+                                 lock_hash=spec_lock_record.get("lock_hash") or "",
+                                 version=spec_lock_record.get("version") or 0,
+                                 command=code[:300], note=verdict_message)
         except DdaError:
             return block("dda evidenceguard: cannot record the history rewrite in lineage "
                          "(chains unverifiable); refusing to proceed (§3.2 case 8).")
@@ -375,17 +375,17 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
             and any(t.startswith("approvals") for t in analysis_refs(view)):
         return block("dda evidenceguard: approval files record your chat yes and are committed by `dda approve` "
                      "in your own terminal (§4.5); an agent commit of approvals/ would be a forgery.")
-    intent, targets = write_targets(view)
-    if not intent:
+    has_write_intent, targets = write_targets(view)
+    if not has_write_intent:
         return allow()
     if targets is not None:
-        tails = {t2 for t in targets for t2 in [analysis_tail(t)] if t2 is not None}
-        homes = _home_spellings()
-        home_hits = [t for t in targets if any(under(t, h) for h in homes)]
+        analysis_tails = {t2 for t in targets for t2 in [analysis_tail(t)] if t2 is not None}
+        home_spellings = _home_spellings()
+        home_hits = [t for t in targets if any(under(t, h) for h in home_spellings)]
         plugin_hits = [t for t in targets if any(under(t, canonical_path(REPO_ROOT).lower() + s)
                                                  for s in ("/hooks", "/scripts"))]
     else:
-        tails = analysis_refs(view)
+        analysis_tails = analysis_refs(view)
         home_hits = protected_home_mentioned(view)
         plugin_hits = plugin_code_mentioned(view)
     if home_hits:
@@ -399,22 +399,22 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
         # allowlist is agent-writable. Reads never arrive with write
         # intent; `dda` subcommands pass through above.
         from .matching import workdir_rel, workdir_writable
-        wroot = canonical_path(str(ctx.wd.root))
-        bad_wd = sorted({t for t in targets
-                         if (lambda r: r is not None and not workdir_writable(r))(workdir_rel(wroot, t))})
-        if bad_wd:
+        workdir_root = canonical_path(str(ctx.wd.root))
+        disallowed_targets = sorted({t for t in targets
+                         if (lambda r: r is not None and not workdir_writable(r))(workdir_rel(workdir_root, t))})
+        if disallowed_targets:
             try:
-                shown = os.path.relpath(bad_wd[0], wroot)
+                display_path = os.path.relpath(disallowed_targets[0], workdir_root)
             except ValueError:
-                shown = bad_wd[0]
-            return block(f"dda evidenceguard: {shown} is not on the agent-writable allowlist "
+                display_path = disallowed_targets[0]
+            return block(f"dda evidenceguard: {display_path} is not on the agent-writable allowlist "
                          "(default-deny, §6.2). Agent-writable: .analysis/spec.md, .analysis/notes/, "
                          "derived/, outputs/, reports/, definitions/proposals/, evals/ — everything else "
                          "is written by its named writer or via `dda`.")
-    bad = sorted(t for t in tails if not agent_writable(t))
-    if bad:
-        shown = ", ".join(".analysis/" + t if t else ".analysis/" for t in bad[:4])
-        return block(f"dda evidenceguard: {shown} is evidence written only by its named writer (§6.2 table: "
+    disallowed_tails = sorted(t for t in analysis_tails if not agent_writable(t))
+    if disallowed_tails:
+        display_path = ", ".join(".analysis/" + t if t else ".analysis/" for t in disallowed_tails[:4])
+        return block(f"dda evidenceguard: {display_path} is evidence written only by its named writer (§6.2 table: "
                      "dda lock, runlog, the kernel, a human). The agent may write spec.md, wayfinder.md, "
                      "variants/<id> (until first run), answer.md, reviews/self/, notes/, kernel.yaml.")
     if targets is None:
@@ -422,21 +422,21 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
         # whose exact targets cannot be parsed may write anything it
         # mentions, so every mentioned under-workdir path must allowlist.
         from .matching import workdir_rel as _wrel, workdir_writable as _ww
-        wroot = canonical_path(str(ctx.wd.root))
-        bad_mention = sorted({p for p in view.paths
-                              if (lambda r: r is not None and r != "" and not _ww(r))(_wrel(wroot, p))})
-        if bad_mention:
+        workdir_root = canonical_path(str(ctx.wd.root))
+        disallowed_mentions = sorted({p for p in view.paths
+                              if (lambda r: r is not None and r != "" and not _ww(r))(_wrel(workdir_root, p))})
+        if disallowed_mentions:
             try:
-                shown = os.path.relpath(bad_mention[0], wroot)
+                display_path = os.path.relpath(disallowed_mentions[0], workdir_root)
             except ValueError:
-                shown = bad_mention[0]
-            return block(f"dda evidenceguard: {shown} is not on the agent-writable allowlist "
+                display_path = disallowed_mentions[0]
+            return block(f"dda evidenceguard: {display_path} is not on the agent-writable allowlist "
                          "(default-deny, §6.2). Agent-writable: .analysis/spec.md, .analysis/notes/, "
                          "derived/, outputs/, reports/, definitions/proposals/, evals/ — everything else "
                          "is written by its named writer or via `dda`.")
-    frozen = sorted(t for t in tails if _frozen_variant(ctx, t))
-    if frozen:
-        return block(f"dda evidenceguard: {frozen[0]} is frozen after its first run (§4.3). "
+    frozen_tails = sorted(t for t in analysis_tails if _frozen_variant(ctx, t))
+    if frozen_tails:
+        return block(f"dda evidenceguard: {frozen_tails[0]} is frozen after its first run (§4.3). "
                      "Copy it to a new variant id instead.")
     return allow()
 
@@ -444,24 +444,24 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
 # ---------- rawguard (§6.3) ----------
 
 def rawguard(ctx: Ctx) -> tuple[dict, int]:
-    hb = human_only_block(ctx)
-    if hb:
-        return hb
+    human_only_result = human_only_block(ctx)
+    if human_only_result:
+        return human_only_result
     if is_clean_dda(ctx):
         return allow()
-    intent, targets = write_targets(ctx.view)
-    if not intent:
+    has_write_intent, targets = write_targets(ctx.view)
+    if not has_write_intent:
         return allow()
-    for alias, loc in ctx.roots.items():
-        for p in loc.get("paths") or []:
-            hit, _ = written_paths_under(ctx.view, p)
-            if hit:
+    for alias, locator in ctx.roots.items():
+        for root_path in locator.get("paths") or []:
+            writes_to_root, _ = written_paths_under(ctx.view, root_path)
+            if writes_to_root:
                 return block(f"dda rawguard: this call may write, move, or delete inside data root '{alias}'. "
                              "Raw data is immutable; write derived data to derived/ (§6.3).")
-    snaps = canon(str(ctx.wd.root / "derived" / "snapshots"))
-    cands = targets if targets is not None else ctx.view.paths
-    for p in cands:
-        if under(p, snaps) and p != snaps and os.path.exists(p):
+    snapshots_dir = canon(str(ctx.wd.root / "derived" / "snapshots"))
+    candidate_paths = targets if targets is not None else ctx.view.paths
+    for candidate_path in candidate_paths:
+        if under(candidate_path, snapshots_dir) and candidate_path != snapshots_dir and os.path.exists(candidate_path):
             return block("dda rawguard: snapshot files in derived/snapshots/ are never overwritten in place; "
                          "write a new snapshot (§6.3, §10.3).")
     return allow()
@@ -470,21 +470,21 @@ def rawguard(ctx: Ctx) -> tuple[dict, int]:
 # ---------- defguard (§6.4) ----------
 
 def defguard(ctx: Ctx) -> tuple[dict, int]:
-    hb = human_only_block(ctx)
-    if hb:
-        return hb
+    human_only_result = human_only_block(ctx)
+    if human_only_result:
+        return human_only_result
     if is_clean_dda(ctx):
         return allow()
-    intent, targets = write_targets(ctx.view)
-    if not intent:
+    has_write_intent, targets = write_targets(ctx.view)
+    if not has_write_intent:
         return allow()
-    defs = canon(str(ctx.wd.definitions))
-    props = defs + "/proposals"
-    cands = targets if targets is not None else ctx.view.paths
-    bad = [p for p in cands if under(p, defs) and not under(p, props)]
-    if targets is None and not bad and re.search(r"(?:^|[^a-z0-9_.\-])definitions/(?!proposals(?:/|\b))", ctx.view.blob):
-        bad = ["definitions/"]
-    if bad:
+    definitions_dir = canon(str(ctx.wd.definitions))
+    proposals_dir = definitions_dir + "/proposals"
+    candidate_paths = targets if targets is not None else ctx.view.paths
+    disallowed_paths = [p for p in candidate_paths if under(p, definitions_dir) and not under(p, proposals_dir)]
+    if targets is None and not disallowed_paths and re.search(r"(?:^|[^a-z0-9_.\-])definitions/(?!proposals(?:/|\b))", ctx.view.blob):
+        disallowed_paths = ["definitions/"]
+    if disallowed_paths:
         return block("dda defguard: definitions/ is the human-owned registry (§7). Propose new or changed "
                      "definitions in definitions/proposals/; a human merges and bumps the version.")
     return allow()
@@ -492,79 +492,79 @@ def defguard(ctx: Ctx) -> tuple[dict, int]:
 
 # ---------- footercheck (§6.5) ----------
 
-def _patched_content(path: str, inp: dict) -> str | None:
-    old, new = inp.get("old_string"), inp.get("new_string")
-    if not isinstance(old, str) or not isinstance(new, str):
+def _patched_content(path: str, tool_input: dict) -> str | None:
+    old_text, new_text = tool_input.get("old_string"), tool_input.get("new_string")
+    if not isinstance(old_text, str) or not isinstance(new_text, str):
         return None
     try:
-        with open(path, "r", encoding="utf-8", newline="") as fh:
-            cur = fh.read()
+        with open(path, "r", encoding="utf-8", newline="") as target_file:
+            current_text = target_file.read()
     except FileNotFoundError:
         return None
-    if old not in cur:
+    if old_text not in current_text:
         return ""
-    return cur.replace(old, new) if inp.get("replace_all") else cur.replace(old, new, 1)
+    return current_text.replace(old_text, new_text) if tool_input.get("replace_all") else current_text.replace(old_text, new_text, 1)
 
 
 def _publish_channels(ctx: Ctx) -> dict:
     try:
         from . import yamlsub
-        cfg = yamlsub.load_file(ctx.wd.config_path)
+        workdir_config = yamlsub.load_file(ctx.wd.config_path)
     except Exception:
         return {}
-    pc = cfg.get("publish_channels") if isinstance(cfg, dict) else None
-    return pc if isinstance(pc, dict) else {}
+    channels = workdir_config.get("publish_channels") if isinstance(workdir_config, dict) else None
+    return channels if isinstance(channels, dict) else {}
 
 
 def footercheck(ctx: Ctx) -> tuple[dict, int]:
-    hb = human_only_block(ctx)
-    if hb:
-        return hb
+    human_only_result = human_only_block(ctx)
+    if human_only_result:
+        return human_only_result
     if is_clean_dda(ctx):
         return allow()
-    reports = canon(str(ctx.wd.root / "reports"))
-    answer = canon(str(ctx.wd.analysis / "answer.md"))
+    reports_dir = canon(str(ctx.wd.root / "reports"))
+    answer_path = canon(str(ctx.wd.analysis / "answer.md"))
     view = ctx.view
     if ctx.tool in FILE_WRITERS:
-        t = view.target_path()
-        if t and (under(t, reports) and t.endswith(".md") or t == answer):
+        target_path = view.target_path()
+        if target_path and (under(target_path, reports_dir) and target_path.endswith(".md") or target_path == answer_path):
             if ctx.tool == "write_file":
                 content = ctx.tool_input.get("content")
             else:
-                content = _patched_content(t, ctx.tool_input)
+                content = _patched_content(target_path, ctx.tool_input)
                 if content == "":
                     return allow()  # old_string absent: the patch fails on its own
             if not isinstance(content, str):
                 return block("dda footercheck: cannot compute the patched report text; write the whole file with "
                              "write_file so the footer can be checked.")
-            problems = footer.check(ctx.wd, content, short=(t == answer))
+            problems = footer.check(ctx.wd, content, short=(target_path == answer_path))
             if problems:
                 return block("dda footercheck: provenance footer check failed (§8):\n  - " + "\n  - ".join(problems)
                              + "\n`dda footer` prints a skeleton with the recomputable fields filled in.")
             return allow()
     elif ctx.tool in CODE_TOOLS:
-        hit_r, _ = written_paths_under(view, str(ctx.wd.root / "reports"))
-        hit_a, _ = written_paths_under(view, str(ctx.wd.analysis / "answer.md"))
-        if hit_r or hit_a:
+        writes_reports, _ = written_paths_under(view, str(ctx.wd.root / "reports"))
+        writes_answer, _ = written_paths_under(view, str(ctx.wd.analysis / "answer.md"))
+        if writes_reports or writes_answer:
             return block("dda footercheck: write reports and answer.md with write_file or patch so the provenance "
                          "footer can be checked (§6.5).")
     channels = _publish_channels(ctx)
     if channels:
-        names = view.inner_tool_names()
-        hit = None
-        for name, loc in channels.items():
-            if not isinstance(loc, dict):
+        inner_tools = view.inner_tool_names()
+        matched_channel = None
+        for channel_name, channel_config in channels.items():
+            if not isinstance(channel_config, dict):
                 continue
-            if any(re.search(p, n) for p in loc.get("tool_patterns") or [] for n in names) or \
-                    any(view.mentions_path(p) for p in loc.get("paths") or []):
-                hit = name
+            if any(re.search(p, n) for p in channel_config.get("tool_patterns") or [] for n in inner_tools) or \
+                    any(view.mentions_path(p) for p in channel_config.get("paths") or []):
+                matched_channel = channel_name
                 break
-        if hit and _carries_workdir_report(ctx):
-            lock = lockstate.read_lock(ctx.wd) or {}
-            if lock.get("tier") != "PUBLISH":
-                return block(f"dda footercheck: publishing this workdir's report through '{hit}' needs tier PUBLISH "
+        if matched_channel and _carries_workdir_report(ctx):
+            spec_lock_record = lockstate.read_lock(ctx.wd) or {}
+            if spec_lock_record.get("tier") != "PUBLISH":
+                return block(f"dda footercheck: publishing this workdir's report through '{matched_channel}' needs tier PUBLISH "
                              "and a verified human sign-off. Raise the tier (amendment) and get sign-off first.")
-            return block(f"dda footercheck: publishing through '{hit}' needs a verified human sign-off for this "
+            return block(f"dda footercheck: publishing through '{matched_channel}' needs a verified human sign-off for this "
                          "report hash; verify it with `dda approved signoff <hash>` — until the report gate "
                          "lands, publish stays parked.")
     return allow()
@@ -575,15 +575,15 @@ def _carries_workdir_report(ctx: Ctx) -> bool:
     if view.mentions_path(str(ctx.wd.root / "reports")) or view.mentions_path(str(ctx.wd.analysis / "answer.md")):
         return True
     try:
-        lock = lockstate.read_lock(ctx.wd)
+        spec_lock_record = lockstate.read_lock(ctx.wd)
     except DdaError:
         return True
-    if lock and lock["lock_hash"][:12] in view.blob:
+    if spec_lock_record and spec_lock_record["lock_hash"][:12] in view.blob:
         return True
-    rdir = ctx.wd.root / "reports"
-    if rdir.is_dir():
-        for f in rdir.glob("*.md"):
-            if re.search(rf"(?<![a-z0-9_\-]){re.escape(f.stem.lower())}(?![a-z0-9_\-])", view.blob) and len(f.stem) >= 6:
+    reports_dir = ctx.wd.root / "reports"
+    if reports_dir.is_dir():
+        for report_path in reports_dir.glob("*.md"):
+            if re.search(rf"(?<![a-z0-9_\-]){re.escape(report_path.stem.lower())}(?![a-z0-9_\-])", view.blob) and len(report_path.stem) >= 6:
                 return True
     return False
 
@@ -602,8 +602,8 @@ _SECRET_RES = [
 
 
 def scrub(text: str) -> str:
-    for rx, rep in _SECRET_RES:
-        text = rx.sub(rep, text)
+    for pattern, replacement in _SECRET_RES:
+        text = pattern.sub(replacement, text)
     return text
 
 
@@ -618,24 +618,24 @@ def _run_text(ctx: Ctx, aliases: set[str]) -> str | None:
     return None
 
 
-def write_blob(wd: Workdir, text: str) -> tuple[str, str]:
+def write_blob(workdir: Workdir, text: str) -> tuple[str, str]:
     body = scrub(text)
-    h = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    d = ledger.blobs_dir(wd)
-    d.mkdir(parents=True, exist_ok=True)
-    f = d / h
-    if not f.exists():
-        tmp = d / f".{h}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(body)
+    body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    blobs_path = ledger.blobs_dir(workdir)
+    blobs_path.mkdir(parents=True, exist_ok=True)
+    blob_path = blobs_path / body_hash
+    if not blob_path.exists():
+        temp_blob_path = blobs_path / f".{body_hash}.{os.getpid()}.tmp"
+        with open(temp_blob_path, "w", encoding="utf-8", newline="\n") as blob_file:
+            blob_file.write(body)
         try:
-            os.replace(tmp, f)
+            os.replace(temp_blob_path, blob_path)
         except OSError:
             try:
-                os.unlink(tmp)
+                os.unlink(temp_blob_path)
             except OSError:
                 pass
-    return h, f"runs/blobs/{h}"
+    return body_hash, f"runs/blobs/{body_hash}"
 
 
 _BLOCKED_EXACT = ("block", "blocked")
@@ -646,30 +646,30 @@ def _status_is_blocked(v) -> bool:
     return isinstance(v, str) and v.strip().lower() in _BLOCKED_EXACT
 
 
-def _result_body_blocked(res) -> bool:
+def _result_body_blocked(result_body) -> bool:
     """A tool-result body (dict or its JSON string) naming a block.
 
     Hermes delivers the result as a JSON *string*; a blocked call's body is
     `{"error": <block message>}`. Plain tool errors (status "error", no
     block marker) never count: the tool ran, the call was not blocked.
     """
-    if isinstance(res, str):
-        s = res.strip()
-        if not s.startswith("{"):
+    if isinstance(result_body, str):
+        stripped_body = result_body.strip()
+        if not stripped_body.startswith("{"):
             return False
         try:
-            res = json.loads(s)
+            result_body = json.loads(stripped_body)
         except Exception:
             return False
-    if not isinstance(res, dict):
+    if not isinstance(result_body, dict):
         return False
-    if res.get("blocked") is True:
+    if result_body.get("blocked") is True:
         return True
     for key in ("status", "action", "decision", "outcome"):
-        if _status_is_blocked(res.get(key)):
+        if _status_is_blocked(result_body.get(key)):
             return True
-    err = res.get("error")
-    return isinstance(err, str) and bool(_BLOCK_WORD_RE.search(err.lower()))
+    error_text = result_body.get("error")
+    return isinstance(error_text, str) and bool(_BLOCK_WORD_RE.search(error_text.lower()))
 
 
 def _was_blocked(payload: dict) -> bool:
@@ -704,58 +704,58 @@ def _was_blocked(payload: dict) -> bool:
         for key in ("decision", "hook_decision", "hook_action", "outcome", "status", "action"):
             if _status_is_blocked(extra.get(key)):
                 return True
-        for rkey in ("tool_result", "result", "tool_output", "output", "function_result"):
-            if _result_body_blocked(extra.get(rkey)):
+        for result_key in ("tool_result", "result", "tool_output", "output", "function_result"):
+            if _result_body_blocked(extra.get(result_key)):
                 return True
-    for rkey in ("tool_result", "result", "tool_output", "output"):
-        if _result_body_blocked(payload.get(rkey)):
+    for result_key in ("tool_result", "result", "tool_output", "output"):
+        if _result_body_blocked(payload.get(result_key)):
             return True
-    err = payload.get("error")
-    return (isinstance(err, str) and "dda" in err.lower()
-            and bool(_BLOCK_WORD_RE.search(err.lower())))
+    error_text = payload.get("error")
+    return (isinstance(error_text, str) and "dda" in error_text.lower()
+            and bool(_BLOCK_WORD_RE.search(error_text.lower())))
 
 
 def runlog(ctx: Ctx) -> tuple[dict, int]:
     """Side effect only: never blocks (busy logs spill, §4.4)."""
     aliases = referenced_aliases(ctx.view, ctx.roots) if ctx.tool not in FILE_WRITERS else set()
-    base = {"session": ctx.session, "tool": ctx.tool, "call": ctx.call_id}
+    base_fields = {"session": ctx.session, "tool": ctx.tool, "call": ctx.call_id}
     if ctx.binding.get("parent"):
-        base["parent"] = ctx.binding["parent"]
+        base_fields["parent"] = ctx.binding["parent"]
     if ctx.event == "post_tool_call":
-        sub = dda_subcommand(ctx) if is_clean_dda(ctx) else []
+        subcommand_words = dda_subcommand(ctx) if is_clean_dda(ctx) else []
         variant = None
-        if "--variant" in sub and sub.index("--variant") + 1 < len(sub):
-            variant = sub[sub.index("--variant") + 1]
+        if "--variant" in subcommand_words and subcommand_words.index("--variant") + 1 < len(subcommand_words):
+            variant = subcommand_words[subcommand_words.index("--variant") + 1]
         if _was_blocked(ctx.payload):
             kind, aliases = "blocked", set()
-        elif sub[:1] == ["meta"]:
+        elif subcommand_words[:1] == ["meta"]:
             kind = "meta"
-        elif sub[:1] == ["run"]:
+        elif subcommand_words[:1] == ["run"]:
             # D1a: only a real `--variant <id>` run is a data read. A bare
             # `dda run` is refused by argparse before it can open anything,
             # and `--help` reads no data, so neither may log kind=data (an
             # orphan with an empty variant then poisons G6).
-            if variant and not any(f in ("-h", "--help") for f in sub[1:]):
+            if variant and not any(f in ("-h", "--help") for f in subcommand_words[1:]):
                 kind = "data"
                 try:
-                    lock = lockstate.read_lock(ctx.wd) or {}
-                    aliases = set(lock.get("aliases") or [])
+                    spec_lock_record = lockstate.read_lock(ctx.wd) or {}
+                    aliases = set(spec_lock_record.get("aliases") or [])
                 except DdaError:
                     pass
             else:
                 kind, aliases = "other", set()
-        elif sub:
+        elif subcommand_words:
             kind, aliases = "other", set()
         else:
             kind = "data" if aliases else "other"
-        rec = {"type": "done", **base, "aliases": sorted(aliases), "kind": kind, "variant": variant}
-        text = _run_text(ctx, aliases)
-        if text:
-            h, ptr = write_blob(ctx.wd, text)
-            rec["code_hash"], rec["blob"] = h, ptr
-        chain.append(ledger.runs_log(ctx.wd), rec, spill_on_busy=True)
+        done_record = {"type": "done", **base_fields, "aliases": sorted(aliases), "kind": kind, "variant": variant}
+        command_text = _run_text(ctx, aliases)
+        if command_text:
+            code_hash, blob_relpath = write_blob(ctx.wd, command_text)
+            done_record["code_hash"], done_record["blob"] = code_hash, blob_relpath
+        chain.append(ledger.runs_log(ctx.wd), done_record, spill_on_busy=True)
     else:
-        chain.append(ledger.runs_log(ctx.wd), {"type": "seen", **base, "aliases": sorted(aliases)}, spill_on_busy=True)
+        chain.append(ledger.runs_log(ctx.wd), {"type": "seen", **base_fields, "aliases": sorted(aliases)}, spill_on_busy=True)
     heartbeat(ctx, "logged", spill=True)
     return allow()
 
@@ -766,33 +766,33 @@ def unbound_runlog(payload: dict) -> None:
     from .binding import read_registry
     if (payload.get("hook_event_name") or "pre_tool_call") != "pre_tool_call":
         return
-    reg = read_registry()["workdirs"]
-    if not reg:
+    active_workdirs = read_registry()["workdirs"]
+    if not active_workdirs:
         return
     tool = payload.get("tool_name") or ""
-    ti = payload.get("tool_input")
+    raw_tool_input = payload.get("tool_input")
     from .hookentry import is_clean_dda_invocation
-    if is_clean_dda_invocation(tool, ti) and _dda_words(ti)[:1] == ["start"]:
+    if is_clean_dda_invocation(tool, raw_tool_input) and _dda_words(raw_tool_input)[:1] == ["start"]:
         return  # `dda start` binds and never opens a data root
-    view = ToolView(tool, ti if isinstance(ti, dict) else {"value": ti}, payload.get("cwd"))
+    view = ToolView(tool, raw_tool_input if isinstance(raw_tool_input, dict) else {"value": raw_tool_input}, payload.get("cwd"))
     matches, writes = [], []
-    intent, targets = write_targets(view)
-    for wid, w in sorted(reg.items()):
-        roots = resolve_roots(w.get("roots") or {}, Path(w["path"]))
-        hits = referenced_aliases(view, roots) if tool not in FILE_WRITERS else set()
-        matches += [{"workdir_id": wid, "workdir": w["path"], "alias": a} for a in sorted(hits)]
-        if intent:
-            hit, paths = written_paths_under(view, str(Path(w["path"]) / ".analysis"))
-            if hit:
-                writes.append({"workdir_id": wid, "workdir": w["path"], "paths": paths[:5]})
+    has_write_intent, write_target_paths = write_targets(view)
+    for workdir_id, workdir_entry in sorted(active_workdirs.items()):
+        roots = resolve_roots(workdir_entry.get("roots") or {}, Path(workdir_entry["path"]))
+        matched_aliases = referenced_aliases(view, roots) if tool not in FILE_WRITERS else set()
+        matches += [{"workdir_id": workdir_id, "workdir": workdir_entry["path"], "alias": a} for a in sorted(matched_aliases)]
+        if has_write_intent:
+            writes_analysis, paths = written_paths_under(view, str(Path(workdir_entry["path"]) / ".analysis"))
+            if writes_analysis:
+                writes.append({"workdir_id": workdir_id, "workdir": workdir_entry["path"], "paths": paths[:5]})
     if not matches and not writes:
         return
     extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
-    rec = {"type": "unbound", "session": payload.get("session_id"), "tool": tool, "call": extra.get("tool_call_id"),
+    unbound_record = {"type": "unbound", "session": payload.get("session_id"), "tool": tool, "call": extra.get("tool_call_id"),
            "matches": matches}
     if writes:
-        rec["analysis_writes"] = writes
-    chain.append(ledger.unbound_log(), rec, spill_on_busy=True)
+        unbound_record["analysis_writes"] = writes
+    chain.append(ledger.unbound_log(), unbound_record, spill_on_busy=True)
 
 
 HOOKS = {
