@@ -37,12 +37,12 @@ def parse_triggers(raw: str) -> list[str]:
     keys found in old approved payloads (alias, then definition, then
     pattern tag) and intersects the resulting typed sets.
     """
-    seen: list[str] = []
-    for tok in re.split(r"[,;]", raw or ""):
-        tok = tok.strip().lower()
-        if tok and tok not in seen:
-            seen.append(tok)
-    return seen
+    triggers: list[str] = []
+    for trigger_key in re.split(r"[,;]", raw or ""):
+        trigger_key = trigger_key.strip().lower()
+        if trigger_key and trigger_key not in triggers:
+            triggers.append(trigger_key)
+    return triggers
 
 
 def split_trigger(key: str) -> tuple[str, str] | None:
@@ -62,35 +62,35 @@ def validate_triggers(triggers: list[str]) -> list[str]:
     if not triggers:
         raise DdaError("at least one trigger key is required "
                        "(typed: alias:<name>, def:<name>, or tag:<tag> from skills/correct/SKILL.md)")
-    bad = [t for t in triggers if not split_trigger(t)]
-    if bad:
-        raise DdaError(f"bad trigger key(s) {', '.join(bad)} "
+    malformed_triggers = [t for t in triggers if not split_trigger(t)]
+    if malformed_triggers:
+        raise DdaError(f"bad trigger key(s) {', '.join(malformed_triggers)} "
                        "(typed keys only: alias:<name>, def:<name>, tag:<tag>)")
-    unknown = [t for t in triggers
+    unknown_tags = [t for t in triggers
                if t.startswith("tag:") and t.split(":", 1)[1] not in PATTERN_TAGS]
-    if unknown:
-        raise DdaError(f"unknown pattern tag(s) {', '.join(unknown)} "
+    if unknown_tags:
+        raise DdaError(f"unknown pattern tag(s) {', '.join(unknown_tags)} "
                        f"(closed vocabulary: {len(PATTERN_TAGS)} tags in skills/correct/SKILL.md)")
     return []
 
 
 def check_path_rel(check_file: str) -> str:
     """Confine a deterministic-check path to outputs/ or derived/."""
-    rel = check_file.strip().lstrip("/").replace("\\", "/")
-    first = rel.split("/", 1)[0]
-    if first not in ("outputs", "derived") or ".." in rel.split("/"):
+    relative_path = check_file.strip().lstrip("/").replace("\\", "/")
+    top_dir = relative_path.split("/", 1)[0]
+    if top_dir not in ("outputs", "derived") or ".." in relative_path.split("/"):
         raise DdaError(f"check file {check_file!r} escapes outputs//derived/ — refused")
-    return rel
+    return relative_path
 
 
-def next_case_id(wd: Workdir) -> str:
-    base = wd.root / CORRECTIONS_DIR
-    taken = []
-    if base.is_dir():
-        for d in base.iterdir():
-            if d.is_dir() and re.fullmatch(r"[0-9]+", d.name):
-                taken.append(int(d.name))
-    return f"{(max(taken) + 1) if taken else 1:03d}"
+def next_case_id(workdir: Workdir) -> str:
+    corrections_dir = workdir.root / CORRECTIONS_DIR
+    existing_ids = []
+    if corrections_dir.is_dir():
+        for entry in corrections_dir.iterdir():
+            if entry.is_dir() and re.fullmatch(r"[0-9]+", entry.name):
+                existing_ids.append(int(entry.name))
+    return f"{(max(existing_ids) + 1) if existing_ids else 1:03d}"
 
 
 def render_case(title: str, triggers: list[str], what_happened: str = "",
@@ -100,7 +100,7 @@ def render_case(title: str, triggers: list[str], what_happened: str = "",
     if check_sha256 and not check_file:
         raise DdaError("--check-sha256 needs --check-file (a check names a file plus its hash)")
     if check_file:
-        rel = check_path_rel(check_file)
+        validated_check_path = check_path_rel(check_file)
         if not check_sha256 or not _SHA_RE.match(check_sha256.lower()):
             raise DdaError("--check-sha256 must be 64 lowercase hex digits")
     if not source:
@@ -129,48 +129,48 @@ def render_case(title: str, triggers: list[str], what_happened: str = "",
     return "\n".join(lines)
 
 
-def do_new(wd: Workdir, title: str, triggers_raw: str, what_happened: str = "",
+def do_new(workdir: Workdir, title: str, triggers_raw: str, what_happened: str = "",
            what_wrong: str = "", correct_behavior: str = "",
            check_file: str | None = None, check_sha256: str | None = None,
            review_question: str = "", source: str = "") -> dict:
     """Draft evals/corrections/NNN/case.md; returns {case, path, warnings}."""
-    wd.require_initialized()
+    workdir.require_initialized()
     triggers = parse_triggers(triggers_raw)
     validate_triggers(triggers)
-    body = render_case(title, triggers, what_happened, what_wrong,
+    case_markdown = render_case(title, triggers, what_happened, what_wrong,
                        correct_behavior, check_file, check_sha256,
                        review_question, source)
-    nnn = next_case_id(wd)
-    dest = wd.root / CORRECTIONS_DIR / nnn / CASE_FILE
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        raise DdaError(f"case {nnn} already exists (re-run to allocate the next id)")
-    dest.write_text(body, encoding="utf-8")
+    case_id = next_case_id(workdir)
+    case_path = workdir.root / CORRECTIONS_DIR / case_id / CASE_FILE
+    case_path.parent.mkdir(parents=True, exist_ok=True)
+    if case_path.exists():
+        raise DdaError(f"case {case_id} already exists (re-run to allocate the next id)")
+    case_path.write_text(case_markdown, encoding="utf-8")
     warnings: list[str] = []
-    return {"case": nnn, "path": str(dest), "triggers": triggers,
+    return {"case": case_id, "path": str(case_path), "triggers": triggers,
             "warnings": warnings,
-            "case_hash": hashlib.sha256(body.encode("utf-8")).hexdigest()}
+            "case_hash": hashlib.sha256(case_markdown.encode("utf-8")).hexdigest()}
 
 
-def require_lock(wd: Workdir):
-    wd.require_initialized()
-    state, detail, _ = lockstate.quick_status(wd)
-    if state != "valid":
-        raise DdaError(f"lock is not valid ({state}: {detail}); lock the spec first (§3.1)")
+def require_lock(workdir: Workdir):
+    workdir.require_initialized()
+    lock_state, lock_detail, _ = lockstate.quick_status(workdir)
+    if lock_state != "valid":
+        raise DdaError(f"lock is not valid ({lock_state}: {lock_detail}); lock the spec first (§3.1)")
     try:
-        return lockhash.compute(wd)
+        return lockhash.compute(workdir)
     except DdaError as exc:
         raise DdaError(f"cannot match evals against an uncomputable spec: {exc}")
 
 
-def do_match(wd: Workdir) -> list[dict]:
+def do_match(workdir: Workdir) -> list[dict]:
     """Mechanical match (§9). The agent cannot drop a matched case."""
     from . import stage8 as _stage8
-    require_lock(wd)
-    return _stage8.match_evals(wd)
+    require_lock(workdir)
+    return _stage8.match_evals(workdir)
 
 
-def do_run(wd: Workdir) -> dict:
+def do_run(workdir: Workdir) -> dict:
     """Run deterministic checks for matched cases.
 
     Returns {matched, results, failed_bound, failed_unbound}. Bound
@@ -182,38 +182,38 @@ def do_run(wd: Workdir) -> dict:
     # returns no bound case) — but that must never read as a pass. Failing
     # closed here keeps the evals verdict consistent with verify-chain and
     # the gates (which fail through _preamble's chain check).
-    problems, _ = _ledger.verify_all(wd)
-    if problems:
-        raise DdaError("evidence chain failed to verify — stop and ask (§3.2 case 8):\n  - " + "\n  - ".join(problems),
+    chain_problems, _ = _ledger.verify_all(workdir)
+    if chain_problems:
+        raise DdaError("evidence chain failed to verify — stop and ask (§3.2 case 8):\n  - " + "\n  - ".join(chain_problems),
                        _ledger.EXIT_CHAIN)
-    matched = do_match(wd)
-    results = _stage8.run_eval_checks(wd, matched)
-    by_case = {m["case"]: m for m in matched}
-    failed_bound = [r for r in results
-                    if r["status"] == "fail" and by_case.get(r["case"], {}).get("bound")]
-    failed_unbound = [r for r in results
-                      if r["status"] == "fail" and not by_case.get(r["case"], {}).get("bound")]
-    return {"matched": matched, "results": results,
+    matched_cases = do_match(workdir)
+    check_results = _stage8.run_eval_checks(workdir, matched_cases)
+    matched_by_case = {m["case"]: m for m in matched_cases}
+    failed_bound = [r for r in check_results
+                    if r["status"] == "fail" and matched_by_case.get(r["case"], {}).get("bound")]
+    failed_unbound = [r for r in check_results
+                      if r["status"] == "fail" and not matched_by_case.get(r["case"], {}).get("bound")]
+    return {"matched": matched_cases, "results": check_results,
             "failed_bound": failed_bound, "failed_unbound": failed_unbound,
             "ok": not failed_bound}
 
 
-def declared_tag_answers(wd: Workdir) -> dict[str, bool]:
+def declared_tag_answers(workdir: Workdir) -> dict[str, bool]:
     """Pattern-tag answers from `## Pattern tags` (M4: every tag yes/no).
 
     Returns {tag: answered-yes}. A missing section answers nothing; a
     malformed section raises DdaError from the parser.
     """
     try:
-        sections = lockhash.parse_sections(wd.spec_path.read_text(encoding="utf-8"))
+        sections = lockhash.parse_sections(workdir.spec_path.read_text(encoding="utf-8"))
     except (OSError, DdaError):
         return {}
     return lockhash.parse_tag_answers(sections.get("Pattern tags", ""), PATTERN_TAGS)
 
 
-def declared_tags(wd: Workdir) -> list[str]:
+def declared_tags(workdir: Workdir) -> list[str]:
     """Pattern tags the spec answers yes (matching fires only on yes)."""
-    return sorted(t for t, yes in declared_tag_answers(wd).items() if yes)
+    return sorted(t for t, yes in declared_tag_answers(workdir).items() if yes)
 
 
 __all__ = ["PATTERN_TAGS", "parse_triggers", "split_trigger", "validate_triggers", "do_new",
