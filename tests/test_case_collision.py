@@ -75,22 +75,29 @@ class TestCaseCollidingSources(Base):
         self.assertIn("Orders.csv", msg)
 
     def test_verify_refuses_cross_alias_case_collision(self):
-        raw2 = self.tmp / "raw2"
-        raw2.mkdir()
+        # Both aliases point at ONE shared folder, each declaring one spelling.
+        # Their canonical keys collide across aliases; a profile created before
+        # the refusal existed can still contain both entries.
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        lower = shared / "orders.csv"
+        upper = shared / "Orders.csv"
+        lower.write_bytes((self.raw / "orders.csv").read_bytes())
         cfg = self.wd.config_path.read_text(encoding="utf-8")
+        old = f'paths: ["{self.raw.as_posix()}"]'
+        self.assertIn(old, cfg)
+        cfg = cfg.replace(old, f'paths: ["{lower.as_posix()}"]')
         cfg = cfg.replace("publish_channels:",
-                          f'  returns:\n    paths: ["{raw2.as_posix()}"]\npublish_channels:', 1)
+                          f'  returns:\n    paths: ["{upper.as_posix()}"]\npublish_channels:', 1)
         self.wd.config_path.write_text(cfg, encoding="utf-8")
         self.lock()
         prof = self.profile()
         self.register("v1", header={"population": "all", "model": "diff"})
         self.write_variant_script("v1")
         kernel.mark_locked(self.wd, "v1")
-        lower = self.raw / "orders.csv"
-        upper = raw2 / "Orders.csv"
         upper.write_bytes(lower.read_bytes())
-        names = {p.name for p in raw2.iterdir() if p.name.lower() == "orders.csv"}
-        if len(names) < 2 or not upper.is_file():
+        names = {p.name for p in shared.iterdir() if p.name.lower() == "orders.csv"}
+        if len(names) < 2 or not upper.is_file() or upper.samefile(lower):
             self.skipTest("filesystem is case-insensitive; two names are one file")
         prec2 = prof["aliases"].get("returns")
         self.assertIsNotNone(prec2, "second locked alias returns missing from profile")
@@ -113,7 +120,6 @@ class TestCaseCollidingSources(Base):
         self.assertIn("differ only by letter case", msg)
         self.assertIn("orders.csv", msg)
         self.assertIn("Orders.csv", msg)
-
 
 if __name__ == "__main__":
     unittest.main()
