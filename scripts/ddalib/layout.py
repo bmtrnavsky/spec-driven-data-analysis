@@ -63,20 +63,20 @@ def dda_home() -> Path:
     return Path(hermes_home) / "dda"
 
 
-def canonical_path(p) -> str:
+def canonical_path(path) -> str:
     """One spelling per folder, links resolved (so symlink, `/var` and Windows short
     names cannot give the same folder two identities)."""
-    return os.path.normcase(os.path.realpath(str(p))).replace("\\", "/")
+    return os.path.normcase(os.path.realpath(str(path))).replace("\\", "/")
 
 
-def legacy_canonical_path(p) -> str:
+def legacy_canonical_path(path) -> str:
     """Pre-realpath spelling (abspath only) - for reading records written by older builds."""
-    return os.path.normcase(os.path.abspath(str(p))).replace("\\", "/")
+    return os.path.normcase(os.path.abspath(str(path))).replace("\\", "/")
 
 
-def canonical_key(p) -> str:
+def canonical_key(path) -> str:
     """Overlay/snapshot match key: resolve links (case kept), then lowercase."""
-    return canonical_path(p).lower()
+    return canonical_path(path).lower()
 
 
 def workdir_id(path) -> str:
@@ -88,24 +88,24 @@ def legacy_workdir_id(path) -> str:
     return hashlib.sha256(legacy_canonical_path(path).encode("utf-8")).hexdigest()[:16]
 
 
-def workdir_matches(wd, wid=None, path=None, record: dict | None = None) -> bool:
+def workdir_matches(workdir, recorded_workdir_id=None, path=None, record: dict | None = None) -> bool:
     """Does a stored record identify `wd`? An old-format workdir_id is accepted
     when the recorded path resolves to the same folder as wd.root. A current-format
     id for another folder stays different even if a link now points at wd."""
     if record is not None:
-        if wid is None:
-            wid = record.get("workdir_id")
+        if recorded_workdir_id is None:
+            recorded_workdir_id = record.get("workdir_id")
         if path is None:
             path = record.get("workdir") or record.get("path")
-    if wid is not None and wid == wd.id:
+    if recorded_workdir_id is not None and recorded_workdir_id == workdir.id:
         return True
     if isinstance(path, str) and path:
         try:
-            if canonical_path(path) != canonical_path(wd.root):
+            if canonical_path(path) != canonical_path(workdir.root):
                 return False
-            if wid is None:
+            if recorded_workdir_id is None:
                 return True
-            return wid == legacy_workdir_id(path)
+            return recorded_workdir_id == legacy_workdir_id(path)
         except (OSError, ValueError, TypeError):
             return False
     return False
@@ -169,91 +169,91 @@ class Workdir:
             raise DdaError(f"milestone {self.milestone!r} does not exist under {self.analysis / 'milestones'}")
 
 
-def load_config(wd: Workdir) -> dict:
+def load_config(workdir: Workdir) -> dict:
     """Parse and validate config.yaml. Fails closed on anything malformed."""
     try:
-        cfg = yamlsub.load_file(wd.config_path)
+        config = yamlsub.load_file(workdir.config_path)
     except FileNotFoundError:
-        raise DdaError(f"missing {wd.config_path}") from None
+        raise DdaError(f"missing {workdir.config_path}") from None
     except yamlsub.YamlSubsetError as exc:
         raise DdaError(f"config.yaml: {exc}") from None
-    if not isinstance(cfg, dict):
+    if not isinstance(config, dict):
         raise DdaError("config.yaml: top level must be a mapping")
     errors = []
-    if cfg.get("version") != 1:
+    if config.get("version") != 1:
         errors.append("version must be 1")
-    tier = cfg.get("default_tier")
-    if tier is not None and tier not in TIERS:
+    default_tier = config.get("default_tier")
+    if default_tier is not None and default_tier not in TIERS:
         errors.append(f"default_tier must be one of {', '.join(TIERS)}")
-    roots = cfg.get("data_roots")
-    if roots is None:
-        roots = {}
-    if not isinstance(roots, dict):
+    data_roots = config.get("data_roots")
+    if data_roots is None:
+        data_roots = {}
+    if not isinstance(data_roots, dict):
         errors.append("data_roots must be a mapping of alias -> locators")
-        roots = {}
-    for alias, spec in roots.items():
+        data_roots = {}
+    for alias, root_config in data_roots.items():
         if not ALIAS_RE.match(alias):
             errors.append(f"data_roots.{alias}: alias must match {ALIAS_RE.pattern}")
-        if not isinstance(spec, dict):
+        if not isinstance(root_config, dict):
             errors.append(f"data_roots.{alias}: must be a mapping")
             continue
-        unknown = set(spec) - {"paths", "hosts", "url_prefixes", "tool_patterns", "pii", "pii_columns", "conn",
+        unknown_keys = set(root_config) - {"paths", "hosts", "url_prefixes", "tool_patterns", "pii", "pii_columns", "conn",
                                "domain", "min_tier"}
-        if unknown:
-            errors.append(f"data_roots.{alias}: unknown keys {sorted(unknown)}")
+        if unknown_keys:
+            errors.append(f"data_roots.{alias}: unknown keys {sorted(unknown_keys)}")
         # M4: human-owned per-source floor. `domain` documents the data
         # domain; `min_tier` is the tier floor the agent cannot go under
         # (G2 takes the max over floors and triggers; nothing in the spec
         # text can lower it). Changing a floor re-locks (config hash).
-        domain = spec.get("domain")
+        domain = root_config.get("domain")
         if domain is not None and (not isinstance(domain, str) or not domain.strip()):
             errors.append(f"data_roots.{alias}.domain: must be a non-empty string")
-        floor = spec.get("min_tier")
-        if floor is not None and (not isinstance(floor, str) or floor.upper() not in TIERS):
+        min_tier = root_config.get("min_tier")
+        if min_tier is not None and (not isinstance(min_tier, str) or min_tier.upper() not in TIERS):
             errors.append(f"data_roots.{alias}.min_tier: must be one of {', '.join(TIERS)}")
-        locators = 0
+        locator_count = 0
         for key in ("paths", "hosts", "url_prefixes", "tool_patterns", "pii_columns"):
-            val = spec.get(key, [])
-            if val is None:
-                val = []
-            if not isinstance(val, list) or not all(isinstance(v, str) and v for v in val):
+            values = root_config.get(key, [])
+            if values is None:
+                values = []
+            if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
                 errors.append(f"data_roots.{alias}.{key}: must be a list of non-empty strings")
                 continue
             if key != "pii_columns":
-                locators += len(val)
-        if locators == 0:
+                locator_count += len(values)
+        if locator_count == 0:
             errors.append(f"data_roots.{alias}: needs at least one of paths/hosts/url_prefixes/tool_patterns")
-        for pat in spec.get("tool_patterns") or []:
+        for pattern in root_config.get("tool_patterns") or []:
             try:
-                re.compile(pat)
+                re.compile(pattern)
             except re.error as exc:
-                errors.append(f"data_roots.{alias}.tool_patterns: bad regex {pat!r}: {exc}")
-        conn = spec.get("conn")
-        if conn is not None and not (isinstance(conn, str) and re.match(r"^(env|vault):[A-Za-z_][A-Za-z0-9_]*$", conn)):
+                errors.append(f"data_roots.{alias}.tool_patterns: bad regex {pattern!r}: {exc}")
+        connection_ref = root_config.get("conn")
+        if connection_ref is not None and not (isinstance(connection_ref, str) and re.match(r"^(env|vault):[A-Za-z_][A-Za-z0-9_]*$", connection_ref)):
             errors.append(f"data_roots.{alias}.conn: must be env:NAME or vault:NAME (never a literal secret)")
-    channels = cfg.get("publish_channels")
-    if channels is None:
-        channels = {}
-    if not isinstance(channels, dict):
+    publish_channels = config.get("publish_channels")
+    if publish_channels is None:
+        publish_channels = {}
+    if not isinstance(publish_channels, dict):
         errors.append("publish_channels must be a mapping of name -> {tool_patterns, paths}")
-        channels = {}
-    for name, spec in channels.items():
-        if not isinstance(spec, dict):
-            errors.append(f"publish_channels.{name}: must be a mapping")
+        publish_channels = {}
+    for channel_name, channel_config in publish_channels.items():
+        if not isinstance(channel_config, dict):
+            errors.append(f"publish_channels.{channel_name}: must be a mapping")
             continue
-        unknown = set(spec) - {"tool_patterns", "paths"}
-        if unknown:
-            errors.append(f"publish_channels.{name}: unknown keys {sorted(unknown)}")
+        unknown_keys = set(channel_config) - {"tool_patterns", "paths"}
+        if unknown_keys:
+            errors.append(f"publish_channels.{channel_name}: unknown keys {sorted(unknown_keys)}")
         for key in ("tool_patterns", "paths"):
-            val = spec.get(key) or []
-            if not isinstance(val, list) or not all(isinstance(v, str) and v for v in val):
-                errors.append(f"publish_channels.{name}.{key}: must be a list of non-empty strings")
-        for pat in spec.get("tool_patterns") or []:
+            values = channel_config.get(key) or []
+            if not isinstance(values, list) or not all(isinstance(v, str) and v for v in values):
+                errors.append(f"publish_channels.{channel_name}.{key}: must be a list of non-empty strings")
+        for pattern in channel_config.get("tool_patterns") or []:
             try:
-                re.compile(pat)
+                re.compile(pattern)
             except re.error as exc:
-                errors.append(f"publish_channels.{name}.tool_patterns: bad regex {pat!r}: {exc}")
-    approvers = cfg.get("approvers")
+                errors.append(f"publish_channels.{channel_name}.tool_patterns: bad regex {pattern!r}: {exc}")
+    approvers = config.get("approvers")
     if approvers is None:
         approvers = []
     if not isinstance(approvers, list):
@@ -265,37 +265,37 @@ def load_config(wd: Workdir) -> dict:
         # channel id to configure. Legacy key fields from older configs are
         # accepted and ignored rather than erroring, so existing workdirs
         # keep loading; nothing reads them any more.
-        for i, a in enumerate(approvers):
-            if not isinstance(a, dict):
-                errors.append(f"approvers[{i}]: must be a mapping")
+        for index, approver in enumerate(approvers):
+            if not isinstance(approver, dict):
+                errors.append(f"approvers[{index}]: must be a mapping")
                 continue
-            name = a.get("name")
-            if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9_.\- ]{1,64}$", name.strip()):
-                errors.append(f"approvers[{i}].name: must be a non-empty handle (letters, digits, _.- and spaces)")
-    cap = cfg.get("goldfish_max_tokens", 150000)
-    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+            approver_name = approver.get("name")
+            if not isinstance(approver_name, str) or not re.match(r"^[A-Za-z0-9_.\- ]{1,64}$", approver_name.strip()):
+                errors.append(f"approvers[{index}].name: must be a non-empty handle (letters, digits, _.- and spaces)")
+    max_tokens = config.get("goldfish_max_tokens", 150000)
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0:
         errors.append("goldfish_max_tokens must be a positive integer")
-    models = cfg.get("goldfish_models", [])
-    if models is None:
-        models = []
-    if not isinstance(models, list) or not all(isinstance(m, str) and m for m in models):
+    goldfish_models = config.get("goldfish_models", [])
+    if goldfish_models is None:
+        goldfish_models = []
+    if not isinstance(goldfish_models, list) or not all(isinstance(m, str) and m for m in goldfish_models):
         errors.append("goldfish_models must be a list of non-empty model ids")
     else:
-        cfg["goldfish_models"] = models
+        config["goldfish_models"] = goldfish_models
     # Provider endpoint and key are USER-level settings:
     # `~/.hermes/dda/goldfish.yaml` chooses the https endpoint and holds the
     # key (the key variable is fixed to DDA_GOLDFISH_API_KEY). That path is
     # pinned to the account's real home, so DDA_HOME cannot move it.
     # config.yaml is model-writable, so these two keys are dropped here and
     # can never choose which secret leaves or where its header goes.
-    cfg.pop("goldfish_api_key_env", None)
-    cfg.pop("goldfish_base_url", None)
+    config.pop("goldfish_api_key_env", None)
+    config.pop("goldfish_base_url", None)
     if errors:
         raise DdaError("config.yaml invalid:\n  - " + "\n  - ".join(errors))
-    cfg["data_roots"] = roots
-    cfg["publish_channels"] = channels
-    cfg["approvers"] = approvers
-    return cfg
+    config["data_roots"] = data_roots
+    config["publish_channels"] = publish_channels
+    config["approvers"] = approvers
+    return config
 
 
 def read_text_lf(path: Path) -> str:
