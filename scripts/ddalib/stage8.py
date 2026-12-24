@@ -54,44 +54,44 @@ def utc_asof() -> str:
 
 
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    digest = hashlib.sha256()
+    with open(path, "rb") as source_file:
+        for chunk in iter(lambda: source_file.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def _canon(wd: Workdir, p: str) -> str:
+def _canon(workdir: Workdir, raw_path: str) -> str:
     """Resolve links and normalize separators; keep letter case where the OS
     distinguishes it (POSIX snapshot/profile paths)."""
     from .layout import canonical_path
-    s = str(p)
-    if not os.path.isabs(s):
-        s = str(wd.root / s)
-    return canonical_path(s)
+    path_str = str(raw_path)
+    if not os.path.isabs(path_str):
+        path_str = str(workdir.root / path_str)
+    return canonical_path(path_str)
 
 
-def _require_lock(wd: Workdir):
-    wd.require_initialized()
-    state, detail, lock = lockstate.quick_status(wd)
+def _require_lock(workdir: Workdir):
+    workdir.require_initialized()
+    state, detail, spec_lock_record = lockstate.quick_status(workdir)
     if state != "valid":
         raise DdaError(f"lock is not valid ({state}: {detail}); lock the spec first (§3.1)")
     try:
-        comp = lockhash.compute(wd)
+        lock_components = lockhash.compute(workdir)
     except DdaError as exc:
         raise DdaError(f"cannot profile an uncomputable spec: {exc}")
-    return lock, comp
+    return spec_lock_record, lock_components
 
 
-def _alias_paths(wd: Workdir, loc: dict) -> list[Path]:
-    out = []
-    for p in loc.get("paths") or []:
-        base = Path(p if os.path.isabs(p) else str(wd.root / p))
-        if base.is_dir():
-            out.extend(sorted(e for e in base.iterdir() if e.is_file()))
-        elif base.is_file():
-            out.append(base)
-    return out
+def _alias_paths(workdir: Workdir, locator: dict) -> list[Path]:
+    resolved_paths = []
+    for raw_path in locator.get("paths") or []:
+        candidate_path = Path(raw_path if os.path.isabs(raw_path) else str(workdir.root / raw_path))
+        if candidate_path.is_dir():
+            resolved_paths.extend(sorted(e for e in candidate_path.iterdir() if e.is_file()))
+        elif candidate_path.is_file():
+            resolved_paths.append(candidate_path)
+    return resolved_paths
 
 
 def header_sig(path: Path) -> dict:
@@ -101,31 +101,31 @@ def header_sig(path: Path) -> dict:
     inference but never returned.
     """
     from .kernel import _infer_types
-    sig: dict = {"name": path.name, "bytes": None, "sha256": None,
+    file_signature: dict = {"name": path.name, "bytes": None, "sha256": None,
                  "columns": None, "rows": None, "note": None}
     try:
-        sig["bytes"] = path.stat().st_size
+        file_signature["bytes"] = path.stat().st_size
     except OSError as exc:
-        sig["note"] = f"unreadable ({exc.strerror or exc})"
-        return sig
+        file_signature["note"] = f"unreadable ({exc.strerror or exc})"
+        return file_signature
     try:
-        sig["sha256"] = sha256_file(path)
+        file_signature["sha256"] = sha256_file(path)
     except OSError as exc:
-        sig["note"] = f"unreadable ({exc.strerror or exc})"
-        return sig
+        file_signature["note"] = f"unreadable ({exc.strerror or exc})"
+        return file_signature
     if path.suffix.lower() not in _CSV_SUFFIXES:
-        sig["note"] = "non-tabular: content hash only (column listing needs a reader; see `dda run`)"
-        return sig
+        file_signature["note"] = "non-tabular: content hash only (column listing needs a reader; see `dda run`)"
+        return file_signature
     try:
-        with open(path, "r", encoding="utf-8-sig", newline="") as fh:
-            sample = fh.read(65536)
+        with open(path, "r", encoding="utf-8-sig", newline="") as text_file:
+            sample = text_file.read(65536)
     except (OSError, UnicodeDecodeError):
-        sig["note"] = "unreadable as text (size and hash only)"
-        return sig
+        file_signature["note"] = "unreadable as text (size and hash only)"
+        return file_signature
     lines = sample.splitlines()
     if not lines:
-        sig.update(columns=[], rows=0)
-        return sig
+        file_signature.update(columns=[], rows=0)
+        return file_signature
     try:
         dialect = csv.Sniffer().sniff(lines[0] + ("\n" + lines[1] if len(lines) > 1 else ""))
     except Exception:
@@ -133,34 +133,34 @@ def header_sig(path: Path) -> dict:
     try:
         rows = list(csv.reader(lines, dialect))
     except Exception:
-        sig["note"] = "unparseable header (size and hash only)"
-        return sig
+        file_signature["note"] = "unparseable header (size and hash only)"
+        return file_signature
     if not rows:
-        sig.update(columns=[], rows=0)
-        return sig
+        file_signature.update(columns=[], rows=0)
+        return file_signature
     header, data = rows[0], rows[1:1001]
     try:
-        with open(path, "rb") as fh:
-            total_nl = sum(chunk.count(b"\n") for chunk in iter(lambda: fh.read(65536), b""))
+        with open(path, "rb") as raw_file:
+            newline_count = sum(chunk.count(b"\n") for chunk in iter(lambda: raw_file.read(65536), b""))
     except OSError:
-        total_nl = len(lines)
+        newline_count = len(lines)
     try:
-        kinds = _infer_types(data, len(header))
+        column_types = _infer_types(data, len(header))
     except Exception:
-        kinds = ["string"] * len(header)
-    sig["columns"] = [{"name": (n or "?")[:80], "type": t} for n, t in zip(header, kinds)]
+        column_types = ["string"] * len(header)
+    file_signature["columns"] = [{"name": (n or "?")[:80], "type": t} for n, t in zip(header, column_types)]
     if len(header) != len(set(header)):
-        sig["note"] = "duplicate column names present"
-    sig["rows"] = max(total_nl - 1, 0)
-    return sig
+        file_signature["note"] = "duplicate column names present"
+    file_signature["rows"] = max(newline_count - 1, 0)
+    return file_signature
 
 
-def schema_of(sig: dict):
+def schema_of(file_signature: dict):
     """The schema-relevant projection of a header signature."""
-    cols = sig.get("columns")
-    if cols is None:
+    columns = file_signature.get("columns")
+    if columns is None:
         return None
-    return [(c["name"], c["type"]) for c in cols]
+    return [(c["name"], c["type"]) for c in columns]
 
 
 # ---------- tolerance ----------
@@ -181,51 +181,51 @@ def parse_tolerance(text: str) -> tuple[str, float | None]:
     Prose after a separator (`—`, `-`, `:`, `,`, `(`) is ignored, so a spec
     can explain the tolerance without changing it (D2).
     """
-    line = (text or "").strip().splitlines()
-    first = line[0].strip() if line else ""
-    grammar = _TOL_PROSE.split(first, 1)[0].strip().rstrip(".")
+    lines = (text or "").strip().splitlines()
+    first_line = lines[0].strip() if lines else ""
+    grammar = _TOL_PROSE.split(first_line, 1)[0].strip().rstrip(".")
     if not grammar or grammar.lower() == "exact":
         return "exact", None
-    m = _TOL_RE.match(grammar)
-    if not m:
-        raise ToleranceError(f"bad Reproduction tolerance {first!r}: want `exact`, "
+    tol_match = _TOL_RE.match(grammar)
+    if not tol_match:
+        raise ToleranceError(f"bad Reproduction tolerance {first_line!r}: want `exact`, "
                        f"`relative <eps>`, or `absolute <eps>` (one per-output line `path: <kind> <eps>` also allowed)")
-    eps = float(m.group(2))
+    eps = float(tol_match.group(2))
     if not (eps > 0) or math.isnan(eps) or math.isinf(eps):
-        raise ToleranceError(f"bad Reproduction tolerance {first!r}: eps must be a positive number")
-    return m.group(1), eps
+        raise ToleranceError(f"bad Reproduction tolerance {first_line!r}: eps must be a positive number")
+    return tol_match.group(1), eps
 
 
 def parse_tolerances(text: str) -> tuple[tuple[str, float | None], dict[str, tuple[str, float | None]]]:
     """Global tolerance plus per-output overrides (`outputs/x.csv: relative 1e-9`)."""
-    per: dict[str, tuple[str, float | None]] = {}
+    per_path_tolerances: dict[str, tuple[str, float | None]] = {}
     first_global = None
     for raw in (text or "").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        m = _PER_PATH_RE.match(line)
-        if m:
-            eps = float(m.group(3))
+        override_match = _PER_PATH_RE.match(line)
+        if override_match:
+            eps = float(override_match.group(3))
             if not (eps > 0) or math.isnan(eps) or math.isinf(eps):
                 raise ToleranceError(f"bad per-output tolerance {line!r}: eps must be a positive number")
-            per[m.group(1)] = (m.group(2), eps)
+            per_path_tolerances[override_match.group(1)] = (override_match.group(2), eps)
             continue
         if first_global is None:
             first_global = line
     if first_global is None:
-        return ("exact", None), per
-    return parse_tolerance(first_global), per
+        return ("exact", None), per_path_tolerances
+    return parse_tolerance(first_global), per_path_tolerances
 
 
-def tolerance_for(path: str, glob: tuple[str, float | None],
-                  per: dict[str, tuple[str, float | None]]):
-    if path in per:
-        return per[path]
-    for key, val in per.items():
+def tolerance_for(path: str, global_tolerance: tuple[str, float | None],
+                  per_path_tolerances: dict[str, tuple[str, float | None]]):
+    if path in per_path_tolerances:
+        return per_path_tolerances[path]
+    for key, override in per_path_tolerances.items():
         if path.endswith(key) or key.endswith(path):
-            return val
-    return glob
+            return override
+    return global_tolerance
 
 
 def compare_outputs(old: bytes, new: bytes, kind: str, eps: float | None,
@@ -236,180 +236,180 @@ def compare_outputs(old: bytes, new: bytes, kind: str, eps: float | None,
             return True, "byte-identical"
         return False, f"bytes differ ({len(old)} vs {len(new)} bytes)"
     try:
-        olds, news = old.decode("utf-8"), new.decode("utf-8")
+        old_text, new_text = old.decode("utf-8"), new.decode("utf-8")
     except UnicodeDecodeError:
         if old == new:
             return True, "byte-identical (non-text)"
         return False, "non-text bytes differ (tolerance applies to text outputs only)"
-    old_nums = _NUM_RE.findall(olds)
-    new_nums = _NUM_RE.findall(news)
-    skeleton = _NUM_RE.sub("\x00", olds) == _NUM_RE.sub("\x00", news)
+    old_nums = _NUM_RE.findall(old_text)
+    new_nums = _NUM_RE.findall(new_text)
+    skeleton = _NUM_RE.sub("\x00", old_text) == _NUM_RE.sub("\x00", new_text)
     if not skeleton:
         return False, "non-numeric content differs (tolerance covers numbers only)"
     if len(old_nums) != len(new_nums):
         return False, f"numeric count differs ({len(old_nums)} vs {len(new_nums)})"
-    for a, b in zip(old_nums, new_nums):
+    for old_num_str, new_num_str in zip(old_nums, new_nums):
         try:
-            fa, fb = float(a), float(b)
+            old_val, new_val = float(old_num_str), float(new_num_str)
         except ValueError:
-            if a != b:
-                return False, f"non-numeric token differs ({a!r} vs {b!r})"
+            if old_num_str != new_num_str:
+                return False, f"non-numeric token differs ({old_num_str!r} vs {new_num_str!r})"
             continue
         if kind == "relative":
-            ok = math.isclose(fa, fb, rel_tol=eps, abs_tol=0.0) or (fa == 0 and fb == 0)
+            numbers_match = math.isclose(old_val, new_val, rel_tol=eps, abs_tol=0.0) or (old_val == 0 and new_val == 0)
         else:
-            ok = math.isclose(fa, fb, rel_tol=0.0, abs_tol=eps)
-        if not ok:
-            return False, f"number {a} vs {b} outside {kind} {eps}"
+            numbers_match = math.isclose(old_val, new_val, rel_tol=0.0, abs_tol=eps)
+        if not numbers_match:
+            return False, f"number {old_num_str} vs {new_num_str} outside {kind} {eps}"
     return True, f"{len(old_nums)} numbers within {kind} {eps}"
 
 
 # ---------- profile ----------
 
-def load_profile(wd: Workdir) -> dict | None:
-    p = wd.analysis / PROFILE_JSON
-    if not p.is_file():
+def load_profile(workdir: Workdir) -> dict | None:
+    profile_path = workdir.analysis / PROFILE_JSON
+    if not profile_path.is_file():
         return None
     try:
-        rec = json.loads(p.read_text(encoding="utf-8"))
+        profile_record = json.loads(profile_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return rec if isinstance(rec, dict) else None
+    return profile_record if isinstance(profile_record, dict) else None
 
 
-def _snapshot_alias(wd: Workdir, alias: str, loc: dict, asof: str, snap_root: Path) -> dict:
-    files = _alias_paths(wd, loc)
-    rec: dict = {"kind": "snapshot", "asof": asof, "files": {}, "combined": None,
+def _snapshot_alias(workdir: Workdir, alias: str, locator: dict, asof: str, snap_root: Path) -> dict:
+    files = _alias_paths(workdir, locator)
+    alias_profile: dict = {"kind": "snapshot", "asof": asof, "files": {}, "combined": None,
                  "snapshot_dir": None, "roots": {}}
     if not files:
         # Declared paths but nothing on disk (or no paths at all): if the
         # alias has no file locators either, this is a live-only source.
-        if not (loc.get("paths") or []):
-            rec = {"kind": "live-only", "asof": asof,
-                   "descriptor": {"hosts": sorted(loc.get("hosts") or []),
-                                  "url_prefixes": sorted(loc.get("url_prefixes") or []),
-                                  "tool_patterns": sorted(loc.get("tool_patterns") or []),
-                                  "conn": loc.get("conn"),
-                                  "pii": bool(loc.get("pii")),
+        if not (locator.get("paths") or []):
+            alias_profile = {"kind": "live-only", "asof": asof,
+                   "descriptor": {"hosts": sorted(locator.get("hosts") or []),
+                                  "url_prefixes": sorted(locator.get("url_prefixes") or []),
+                                  "tool_patterns": sorted(locator.get("tool_patterns") or []),
+                                  "conn": locator.get("conn"),
+                                  "pii": bool(locator.get("pii")),
                                   "note": "no materialized snapshot: replay runs against live data; "
                                           "a mismatch is reported as `irreproducible: live source drifted` (§10.3)"}}
-            return rec
-        rec["note"] = "declared paths resolve to no files from here"
-    sdir = snap_root / f"{alias}@{asof}"
-    sdir.mkdir(parents=True, exist_ok=True)
-    rec["snapshot_dir"] = f"derived/snapshots/{alias}@{asof}"
-    h = hashlib.sha256()
-    used: set[str] = set()
-    for src in files:
-        rel = src.name
-        i = 1
-        while rel in used:
-            i += 1
-            rel = f"{src.stem}-{i}{src.suffix}"
-        used.add(rel)
-        dst = sdir / rel
+            return alias_profile
+        alias_profile["note"] = "declared paths resolve to no files from here"
+    snapshot_dir = snap_root / f"{alias}@{asof}"
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    alias_profile["snapshot_dir"] = f"derived/snapshots/{alias}@{asof}"
+    combined_hash = hashlib.sha256()
+    used_names: set[str] = set()
+    for source_path in files:
+        snapshot_name = source_path.name
+        suffix_num = 1
+        while snapshot_name in used_names:
+            suffix_num += 1
+            snapshot_name = f"{source_path.stem}-{suffix_num}{source_path.suffix}"
+        used_names.add(snapshot_name)
+        dest_path = snapshot_dir / snapshot_name
         try:
-            data = src.read_bytes()
+            data = source_path.read_bytes()
         except OSError as exc:
-            raise DdaError(f"cannot snapshot {src}: {exc}")
-        dst.write_bytes(data)
-        sig = header_sig(src)
-        entry = {"rel": rel, "live": _canon(wd, str(src)), "bytes": sig["bytes"],
-                 "sha256": sig["sha256"], "columns": sig["columns"], "rows": sig["rows"],
-                 "note": sig["note"]}
-        rec["files"][_canon(wd, str(src))] = entry
-        h.update((entry["live"] or "").encode() + b"\x00" + (sig["sha256"] or "").encode() + b"\x00")
+            raise DdaError(f"cannot snapshot {source_path}: {exc}")
+        dest_path.write_bytes(data)
+        file_signature = header_sig(source_path)
+        file_entry = {"rel": snapshot_name, "live": _canon(workdir, str(source_path)), "bytes": file_signature["bytes"],
+                 "sha256": file_signature["sha256"], "columns": file_signature["columns"], "rows": file_signature["rows"],
+                 "note": file_signature["note"]}
+        alias_profile["files"][_canon(workdir, str(source_path))] = file_entry
+        combined_hash.update((file_entry["live"] or "").encode() + b"\x00" + (file_signature["sha256"] or "").encode() + b"\x00")
         # Root-level overlay entry: the snapshot mirrors the live layout.
-        live_root = _canon(wd, str(src.parent))
-        snap_dir_canon = _canon(wd, str(sdir))
-        rec["roots"].setdefault(live_root, snap_dir_canon)
-    rec["combined"] = h.hexdigest()
-    manifest = {"alias": alias, "asof": asof, "combined": rec["combined"], "files": rec["files"]}
-    (sdir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        live_root = _canon(workdir, str(source_path.parent))
+        snap_dir_canon = _canon(workdir, str(snapshot_dir))
+        alias_profile["roots"].setdefault(live_root, snap_dir_canon)
+    alias_profile["combined"] = combined_hash.hexdigest()
+    manifest = {"alias": alias, "asof": asof, "combined": alias_profile["combined"], "files": alias_profile["files"]}
+    (snapshot_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
                                         encoding="utf-8")
-    return rec
+    return alias_profile
 
 
-def do_profile(wd: Workdir) -> dict:
+def do_profile(workdir: Workdir) -> dict:
     """Snapshot/fingerprint every locked source. Returns the profile record."""
-    lock, comp = _require_lock(wd)
-    cfg = load_config(wd)
+    spec_lock_record, lock_components = _require_lock(workdir)
+    workdir_config = load_config(workdir)
     asof = utc_asof()
-    snap_root = wd.root / "derived" / "snapshots"
+    snap_root = workdir.root / "derived" / "snapshots"
     snap_root.mkdir(parents=True, exist_ok=True)
     # Two sources that differ only by letter case collapse to one overlay key.
-    seen: dict[str, Path] = {}
-    for alias in sorted(comp.aliases):
-        loc = (cfg.get("data_roots") or {}).get(alias) or {}
-        for src in _alias_paths(wd, loc):
-            key = canonical_key(str(src))
-            prev = seen.get(key)
-            if prev is not None and canonical_path(prev) != canonical_path(src):
+    seen_sources: dict[str, Path] = {}
+    for alias in sorted(lock_components.aliases):
+        locator = (workdir_config.get("data_roots") or {}).get(alias) or {}
+        for source_path in _alias_paths(workdir, locator):
+            key = canonical_key(str(source_path))
+            previous_source = seen_sources.get(key)
+            if previous_source is not None and canonical_path(previous_source) != canonical_path(source_path):
                 raise DdaError(
-                    f"dda profile refused: source files {prev} and {src} differ only by letter case; "
+                    f"dda profile refused: source files {previous_source} and {source_path} differ only by letter case; "
                     f"rename one so snapshot overlay keys are unique (§10.3)")
-            seen[key] = Path(str(src))
+            seen_sources[key] = Path(str(source_path))
     aliases: dict[str, dict] = {}
-    for alias in sorted(comp.aliases):
-        loc = (cfg.get("data_roots") or {}).get(alias) or {}
-        aliases[alias] = _snapshot_alias(wd, alias, loc, asof, snap_root)
+    for alias in sorted(lock_components.aliases):
+        locator = (workdir_config.get("data_roots") or {}).get(alias) or {}
+        aliases[alias] = _snapshot_alias(workdir, alias, locator, asof, snap_root)
     new_schema = {a: {live: schema_of(f) for live, f in (r.get("files") or {}).items()}
                   for a, r in aliases.items()}
-    prev = load_profile(wd)
-    if prev is not None and isinstance(prev.get("aliases"), dict):
+    previous_profile = load_profile(workdir)
+    if previous_profile is not None and isinstance(previous_profile.get("aliases"), dict):
         old_schema = {a: {live: (schema_of(f) if isinstance(f, dict) else None)
-                           for live, f in ((prev["aliases"].get(a) or {}).get("files") or {}).items()}
+                           for live, f in ((previous_profile["aliases"].get(a) or {}).get("files") or {}).items()}
                       for a in aliases}
-        if new_schema != old_schema and lock.get("version") == prev.get("lock_version"):
+        if new_schema != old_schema and spec_lock_record.get("version") == previous_profile.get("lock_version"):
             raise DdaError("schema changed since the last profile (columns added, removed, "
                            "renamed, or retyped) with no intervening amendment — file it as an "
                            "amendment first (`dda lock --amend \"...\"`), then re-run `dda profile` (G5)")
-    rec = {"lock_hash": comp.lock_hash, "lock_version": lock.get("version"),
-           "asof": asof, "tier": comp.tier, "rung": comp.rung,
+    profile_record = {"lock_hash": lock_components.lock_hash, "lock_version": spec_lock_record.get("version"),
+           "asof": asof, "tier": lock_components.tier, "rung": lock_components.rung,
            "aliases": aliases}
-    (wd.analysis / PROFILE_JSON).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n",
+    (workdir.analysis / PROFILE_JSON).write_text(json.dumps(profile_record, indent=2, sort_keys=True) + "\n",
                                             encoding="utf-8")
-    (wd.analysis / PROFILE_MD).write_text(render_profile_md(wd, rec), encoding="utf-8")
+    (workdir.analysis / PROFILE_MD).write_text(render_profile_md(workdir, profile_record), encoding="utf-8")
     from . import lineage as _lineage
-    _lineage.stage_event(wd, "profile", lock_hash=comp.lock_hash,
-                         version=lock.get("version"), asof=asof)
-    return rec
+    _lineage.stage_event(workdir, "profile", lock_hash=lock_components.lock_hash,
+                         version=spec_lock_record.get("version"), asof=asof)
+    return profile_record
 
 
-def render_profile_md(wd: Workdir, rec: dict) -> str:
+def render_profile_md(workdir: Workdir, profile_record: dict) -> str:
     lines = ["# Profile", "",
-             f"- lock hash: `{rec['lock_hash']}`",
-             f"- as of: {rec['asof']} (UTC)", "",
+             f"- lock hash: `{profile_record['lock_hash']}`",
+             f"- as of: {profile_record['asof']} (UTC)", "",
              "Aggregates only: names, types, counts, content hashes. No row values, no samples (§3.3).",
              ""]
-    for alias in sorted(rec["aliases"]):
-        r = rec["aliases"][alias]
+    for alias in sorted(profile_record["aliases"]):
+        alias_profile = profile_record["aliases"][alias]
         lines.append(f"## {alias}")
         lines.append("")
-        if r.get("kind") == "live-only":
-            d = r["descriptor"]
+        if alias_profile.get("kind") == "live-only":
+            descriptor = alias_profile["descriptor"]
             lines.append("- fingerprint: live-only source (no materialized snapshot)")
-            for k in ("hosts", "url_prefixes", "tool_patterns"):
-                if d.get(k):
-                    lines.append(f"- {k}: {', '.join(d[k])}")
-            if d.get("conn"):
-                lines.append(f"- conn: {d['conn']}")
-            lines.append(f"- as-of query: {json.dumps(d, sort_keys=True)}")
+            for field_name in ("hosts", "url_prefixes", "tool_patterns"):
+                if descriptor.get(field_name):
+                    lines.append(f"- {field_name}: {', '.join(descriptor[field_name])}")
+            if descriptor.get("conn"):
+                lines.append(f"- conn: {descriptor['conn']}")
+            lines.append(f"- as-of query: {json.dumps(descriptor, sort_keys=True)}")
             lines.append("")
             continue
-        lines.append(f"- snapshot: `derived/snapshots/{alias}@{r['asof']}/`")
-        lines.append(f"- combined hash: `{r.get('combined')}`")
-        for live in sorted(r.get("files") or {}):
-            f = r["files"][live]
-            lines.append(f"- `{f['rel']}`: {f['bytes']} bytes, sha256 `{f['sha256']}`")
-            if f.get("columns") is not None:
-                cols = ", ".join(f"{c['name']}: {c['type']}" for c in f["columns"])
-                lines.append(f"  - columns: {cols}")
-                lines.append(f"  - rows: ~{f['rows']}")
-            elif f.get("note"):
-                lines.append(f"  - {f['note']}")
-        if r.get("note"):
-            lines.append(f"- note: {r['note']}")
+        lines.append(f"- snapshot: `derived/snapshots/{alias}@{alias_profile['asof']}/`")
+        lines.append(f"- combined hash: `{alias_profile.get('combined')}`")
+        for live in sorted(alias_profile.get("files") or {}):
+            file_entry = alias_profile["files"][live]
+            lines.append(f"- `{file_entry['rel']}`: {file_entry['bytes']} bytes, sha256 `{file_entry['sha256']}`")
+            if file_entry.get("columns") is not None:
+                column_summary = ", ".join(f"{c['name']}: {c['type']}" for c in file_entry["columns"])
+                lines.append(f"  - columns: {column_summary}")
+                lines.append(f"  - rows: ~{file_entry['rows']}")
+            elif file_entry.get("note"):
+                lines.append(f"  - {file_entry['note']}")
+        if alias_profile.get("note"):
+            lines.append(f"- note: {alias_profile['note']}")
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
@@ -425,43 +425,43 @@ def _case_triggers(case_md: str) -> list[str]:
     keys: list[str] = []
     in_block = False
     for line in case_md.splitlines():
-        s = line.strip()
-        if s.startswith("##"):
-            in_block = s.lower().rstrip(":") == "## trigger keys"
+        stripped_line = line.strip()
+        if stripped_line.startswith("##"):
+            in_block = stripped_line.lower().rstrip(":") == "## trigger keys"
             continue
         if in_block:
-            if s.startswith("-"):
-                s = s[1:].strip()
+            if stripped_line.startswith("-"):
+                stripped_line = stripped_line[1:].strip()
             else:
                 continue
-        elif not s.lower().startswith("trigger keys:"):
+        elif not stripped_line.lower().startswith("trigger keys:"):
             continue
         else:
-            s = s.split(":", 1)[1]
-        keys.extend(t.strip().lower() for t in re.split(r"[,;]", s) if t.strip())
+            stripped_line = stripped_line.split(":", 1)[1]
+        keys.extend(t.strip().lower() for t in re.split(r"[,;]", stripped_line) if t.strip())
     return [k for k in keys if k]
 
 
 def _eval_check(case_md: str) -> dict | None:
     """Parse the `## Deterministic check` block: `file:` + `sha256:` lines."""
     in_block = False
-    file, want = None, None
+    file, expected_sha256 = None, None
     for line in case_md.splitlines():
-        s = line.strip()
-        if s.startswith("##"):
-            in_block = s.lower() == "## deterministic check"
+        stripped_line = line.strip()
+        if stripped_line.startswith("##"):
+            in_block = stripped_line.lower() == "## deterministic check"
             continue
         if not in_block:
             continue
-        m = re.match(r"^file:\s*(\S+)\s*$", s)
-        if m:
-            file = m.group(1)
+        file_match = re.match(r"^file:\s*(\S+)\s*$", stripped_line)
+        if file_match:
+            file = file_match.group(1)
             continue
-        m = re.match(r"^sha256:\s*([0-9a-fA-F]+)\s*$", s)
-        if m:
-            want = m.group(1).lower()
-    if file and want:
-        return {"file": file, "sha256": want}
+        hash_match = re.match(r"^sha256:\s*([0-9a-fA-F]+)\s*$", stripped_line)
+        if hash_match:
+            expected_sha256 = hash_match.group(1).lower()
+    if file and expected_sha256:
+        return {"file": file, "sha256": expected_sha256}
     return None
 
 
@@ -493,15 +493,15 @@ def _typed_hits(triggers: list[str], aliases: set[str], defs: set[str],
             kind, name = "tag", key
         else:
             continue
-        ok = ((kind == "alias" and name in aliases)
+        trigger_matches = ((kind == "alias" and name in aliases)
               or (kind == "def" and name in defs)
               or (kind == "tag" and name in yes_tags))
-        if ok and key not in hits:
+        if trigger_matches and key not in hits:
             hits.append(key)
     return hits
 
 
-def _index_payload_fallback(wd: Workdir, digest: str, commit: str | None) -> str | None:
+def _index_payload_fallback(workdir: Workdir, digest: str, commit: str | None) -> str | None:
     """Re-resolve a correction approval's canonical payload after a history rewrite.
 
     Tries, in order: the workdir approval file (`correction-<digest16>.json`,
@@ -511,45 +511,45 @@ def _index_payload_fallback(wd: Workdir, digest: str, commit: str | None) -> str
     HEAD). Returns the payload string or None.
     """
     import subprocess as _sp
-    want = digest or ""
+    target_digest = digest or ""
     try:
-        adir = wd.analysis / "approvals"
-        if adir.is_dir():
-            for cand in sorted(adir.glob("correction-*.json")):
+        approvals_dir = workdir.analysis / "approvals"
+        if approvals_dir.is_dir():
+            for candidate_path in sorted(approvals_dir.glob("correction-*.json")):
                 try:
-                    rec = json.loads(cand.read_text(encoding="utf-8"))
+                    approval_record = json.loads(candidate_path.read_text(encoding="utf-8"))
                 except (ValueError, OSError):
                     continue
-                if not isinstance(rec, dict) or rec.get("kind") != "correction":
+                if not isinstance(approval_record, dict) or approval_record.get("kind") != "correction":
                     continue
-                d = rec.get("digest") or rec.get("artifact")
-                if isinstance(d, str) and (d == want or want.startswith(d) or d.startswith(want)):
-                    p = rec.get("payload")
-                    if isinstance(p, str) and p:
-                        return p
+                record_digest = approval_record.get("digest") or approval_record.get("artifact")
+                if isinstance(record_digest, str) and (record_digest == target_digest or target_digest.startswith(record_digest) or record_digest.startswith(target_digest)):
+                    payload = approval_record.get("payload")
+                    if isinstance(payload, str) and payload:
+                        return payload
     except OSError:
         pass
     if commit:
         try:
-            names = _sp.run(["git", "-C", str(wd.root), "show", "--pretty=format:",
+            names_result = _sp.run(["git", "-C", str(workdir.root), "show", "--pretty=format:",
                              "--name-only", commit],
                             capture_output=True, text=True, check=False)
-            rels = [ln.strip() for ln in (names.stdout or "").splitlines() if ln.strip()]
-            for rel in rels:
-                if "/approvals/" not in rel.replace("\\", "/"):
+            changed_relpaths = [ln.strip() for ln in (names_result.stdout or "").splitlines() if ln.strip()]
+            for relpath in changed_relpaths:
+                if "/approvals/" not in relpath.replace("\\", "/"):
                     continue
-                blob = _sp.run(["git", "-C", str(wd.root), "show", f"{commit}:{rel}"],
+                blob_result = _sp.run(["git", "-C", str(workdir.root), "show", f"{commit}:{relpath}"],
                                capture_output=True, text=True, check=False)
-                if blob.returncode != 0 or not blob.stdout:
+                if blob_result.returncode != 0 or not blob_result.stdout:
                     continue
                 try:
-                    rec = json.loads(blob.stdout)
+                    approval_record = json.loads(blob_result.stdout)
                 except ValueError:
                     continue
-                if isinstance(rec, dict) and rec.get("kind") == "correction":
-                    p = rec.get("payload")
-                    if isinstance(p, str) and p:
-                        return p
+                if isinstance(approval_record, dict) and approval_record.get("kind") == "correction":
+                    payload = approval_record.get("payload")
+                    if isinstance(payload, str) and payload:
+                        return payload
         except OSError:
             pass
     return None
@@ -566,13 +566,13 @@ def match_evals(wd: Workdir) -> list[dict]:
     build phase 9.
     """
     try:
-        lock, comp = _require_lock(wd)
+        spec_lock_record, lock_components = _require_lock(wd)
     except DdaError:
         return []
     from . import approvals as _approvals
     from . import evals as _evals
-    aliases = {a.lower() for a in comp.aliases}
-    defs = {p.split("@", 1)[0].lower() for p in getattr(comp, "pins", [])}
+    aliases = {a.lower() for a in lock_components.aliases}
+    defs = {p.split("@", 1)[0].lower() for p in getattr(lock_components, "pins", [])}
     try:
         yes_tags = set(_evals.declared_tags(wd))
     except DdaError:
@@ -590,28 +590,28 @@ def match_evals(wd: Workdir) -> list[dict]:
     # embedded payload read from git.
     matched = []
     for entry in _approvals.list_approvals(wd, "correction"):
-        rec = entry["record"]
-        payload = rec.get("payload")
+        approval_record = entry["record"]
+        payload = approval_record.get("payload")
         if not isinstance(payload, str) or not payload:
             continue  # v1 record: no embedded payload, cannot bind (re-approve)
-        if _approvals.approval_fields(rec)["legacy"]:
+        if _approvals.approval_fields(approval_record)["legacy"]:
             continue  # pre chat-yes record: no approval block, cannot bind (re-approve)
-        case_id = rec.get("selector") or entry["rel"]
+        case_id = approval_record.get("selector") or entry["rel"]
         triggers = _case_triggers(payload)
         if not triggers:
             continue
-        hit = _typed_hits(triggers, aliases, defs, yes_tags)
-        if not hit:
+        matched_triggers = _typed_hits(triggers, aliases, defs, yes_tags)
+        if not matched_triggers:
             continue
-        digest = rec.get("digest") or rec.get("artifact")
+        digest = approval_record.get("digest") or approval_record.get("artifact")
         verdict = _approvals.verify_approval(wd, "correction", digest)
         state = _approvals.ApprovalState(verdict.get("state", "missing"))
-        V = _approvals.ApprovalState
+        state_enum = _approvals.ApprovalState
         # A correction binds only with a recorded chat yes for the exact
         # canonical case (§4.5). No weaker state exists: STALE means the case
         # changed after the yes, and an unbound case is reported, not applied.
-        bound = state is V.RECORDED
-        matched.append({"case": case_id, "triggers": hit, "bound": bound,
+        bound = state is state_enum.RECORDED
+        matched.append({"case": case_id, "triggers": matched_triggers, "bound": bound,
                         "verified": bool(verdict.get("verified")),
                         "approval_reason": verdict.get("reason", ""),
                         "case_hash": digest,
@@ -655,15 +655,15 @@ def match_evals(wd: Workdir) -> list[dict]:
         triggers = _case_triggers(payload)
         if not triggers:
             continue
-        hit = _typed_hits(triggers, aliases, defs, yes_tags)
-        if not hit:
+        matched_triggers = _typed_hits(triggers, aliases, defs, yes_tags)
+        if not matched_triggers:
             continue
-        sha = entry.get("commit")
-        matched.append({"case": case_id, "triggers": hit, "bound": True,
+        commit_sha = entry.get("commit")
+        matched.append({"case": case_id, "triggers": matched_triggers, "bound": True,
                         "verified": False,
                         "approval_reason": (
                             "correction approval recorded in approvals.index.jsonl "
-                            f"({str(digest)[:12]}{', commit ' + str(sha)[:12] if sha else ''}) "
+                            f"({str(digest)[:12]}{', commit ' + str(commit_sha)[:12] if commit_sha else ''}) "
                             "is no longer on this branch (history rewrite does not "
                             "unbind, §4.5); restore history or re-approve"),
                         "case_hash": digest,
@@ -674,31 +674,31 @@ def match_evals(wd: Workdir) -> list[dict]:
     # the approved copy — enumerated above — still binds. Skips cases the
     # approval loop already covered so an edited working copy cannot
     # shadow its approved payload.
-    seen = {m["case"] for m in matched}
+    matched_case_ids = {m["case"] for m in matched}
     drafts_base = sorted(p for p in base.iterdir() if p.is_dir()) if base.is_dir() else []
-    for d in drafts_base:
-        if d.name in seen:
+    for case_dir in drafts_base:
+        if case_dir.name in matched_case_ids:
             continue
-        case = d / "case.md"
-        if not case.is_file():
+        case_path = case_dir / "case.md"
+        if not case_path.is_file():
             continue
         try:
-            body = case.read_text(encoding="utf-8")
+            body = case_path.read_text(encoding="utf-8")
         except OSError:
             continue
         triggers = _case_triggers(body)
         if not triggers:
             continue
-        hit = _typed_hits(triggers, aliases, defs, yes_tags)
-        if not hit:
+        matched_triggers = _typed_hits(triggers, aliases, defs, yes_tags)
+        if not matched_triggers:
             continue
-        verdict = _approvals.verify_approval(wd, "correction", d.name)
+        verdict = _approvals.verify_approval(wd, "correction", case_dir.name)
         reason = str(verdict.get("reason", ""))
         state = _approvals.ApprovalState(verdict.get("state", "missing"))
-        V = _approvals.ApprovalState
+        state_enum = _approvals.ApprovalState
         # Only a recorded chat yes for the exact canonical case binds (§4.5).
-        bound = state is V.RECORDED
-        matched.append({"case": d.name, "triggers": hit, "bound": bound,
+        bound = state is state_enum.RECORDED
+        matched.append({"case": case_dir.name, "triggers": matched_triggers, "bound": bound,
                         "verified": bool(verdict.get("verified")),
                         "approval_reason": reason,
                         "case_hash": hashlib.sha256(body.encode("utf-8")).hexdigest(),
@@ -706,115 +706,115 @@ def match_evals(wd: Workdir) -> list[dict]:
     return matched
 
 
-def run_eval_checks(wd: Workdir, matched: list[dict]) -> list[dict]:
+def run_eval_checks(workdir: Workdir, matched: list[dict]) -> list[dict]:
     """Run deterministic checks for matched cases. Paths are confined to outputs/ and derived/."""
     results = []
-    for m in matched:
-        check = m.get("check")
+    for matched_case in matched:
+        check = matched_case.get("check")
         if not check:
-            results.append({"case": m["case"], "status": "no-check",
+            results.append({"case": matched_case["case"], "status": "no-check",
                             "note": "review questions only (flow to the goldfish packet in phase 9)"})
             continue
-        rel = check["file"].lstrip("/").replace("\\", "/")
-        first = rel.split("/", 1)[0]
-        if first not in ("outputs", "derived") or ".." in rel.split("/"):
-            results.append({"case": m["case"], "status": "fail",
+        check_relpath = check["file"].lstrip("/").replace("\\", "/")
+        top_dir = check_relpath.split("/", 1)[0]
+        if top_dir not in ("outputs", "derived") or ".." in check_relpath.split("/"):
+            results.append({"case": matched_case["case"], "status": "fail",
                             "note": f"check path {check['file']!r} escapes outputs//derived/ — refused"})
             continue
-        allowed_root = (wd.root / first).resolve()
+        allowed_root = (workdir.root / top_dir).resolve()
         try:
-            target = (wd.root / rel).resolve()
+            target = (workdir.root / check_relpath).resolve()
             target.relative_to(allowed_root)
         except (OSError, ValueError):
-            results.append({"case": m["case"], "status": "fail",
-                            "note": f"check path {check['file']!r} resolves outside {first}/ — refused"})
+            results.append({"case": matched_case["case"], "status": "fail",
+                            "note": f"check path {check['file']!r} resolves outside {top_dir}/ — refused"})
             continue
         if not target.is_file():
-            results.append({"case": m["case"], "status": "fail",
+            results.append({"case": matched_case["case"], "status": "fail",
                             "note": f"check file {check['file']!r} is missing"})
             continue
-        got = sha256_file(target)
-        if got == check["sha256"]:
-            results.append({"case": m["case"], "status": "pass",
+        actual_sha256 = sha256_file(target)
+        if actual_sha256 == check["sha256"]:
+            results.append({"case": matched_case["case"], "status": "pass",
                             "note": f"{check['file']} sha256 matches"})
         else:
-            results.append({"case": m["case"], "status": "fail",
-                            "note": f"{check['file']} sha256 {got[:12]} != expected {check['sha256'][:12]}"})
+            results.append({"case": matched_case["case"], "status": "fail",
+                            "note": f"{check['file']} sha256 {actual_sha256[:12]} != expected {check['sha256'][:12]}"})
     return results
 
 
 # ---------- verify ----------
 
-def load_verify(wd: Workdir) -> dict | None:
-    p = wd.analysis / VERIFY_JSON
-    if not p.is_file():
+def load_verify(workdir: Workdir) -> dict | None:
+    verify_path = workdir.analysis / VERIFY_JSON
+    if not verify_path.is_file():
         return None
     try:
-        rec = json.loads(p.read_text(encoding="utf-8"))
+        verify_record = json.loads(verify_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return rec if isinstance(rec, dict) else None
+    return verify_record if isinstance(verify_record, dict) else None
 
 
-def _variant_script_path(wd: Workdir, vid: str) -> Path:
+def _variant_script_path(workdir: Workdir, variant_id: str) -> Path:
     from .kernel import RUN_SCRIPT_SUFFIXES
     for suffix in RUN_SCRIPT_SUFFIXES:
-        sp = wd.analysis / "variants" / f"{vid}{suffix}"
-        if sp.is_file():
-            return sp
-    raise DdaError(f"locked variant script is missing (variants/{vid}.py|.sql); "
+        script_path = workdir.analysis / "variants" / f"{variant_id}{suffix}"
+        if script_path.is_file():
+            return script_path
+    raise DdaError(f"locked variant script is missing (variants/{variant_id}.py|.sql); "
                    "the saved script must exist to replay (§4.3)")
 
 
-def _tracked_hashes(wd: Workdir) -> dict[str, str]:
+def _tracked_hashes(workdir: Workdir) -> dict[str, str]:
     """sha256 of every file under outputs/ and derived/ (minus snapshots)."""
-    out: dict[str, str] = {}
+    file_hashes: dict[str, str] = {}
     for dirname in _TRACK_DIRS:
-        base = wd.root / dirname
-        if not base.is_dir():
+        tracked_dir = workdir.root / dirname
+        if not tracked_dir.is_dir():
             continue
-        for p in sorted(base.rglob("*")):
-            if not p.is_file():
+        for file_path in sorted(tracked_dir.rglob("*")):
+            if not file_path.is_file():
                 continue
             try:
-                rel = p.relative_to(wd.root).as_posix()
+                relpath = file_path.relative_to(workdir.root).as_posix()
             except ValueError:
                 continue
-            if rel == f"derived/{_SNAPSHOTS_DIRNAME}" or rel.startswith(f"derived/{_SNAPSHOTS_DIRNAME}/"):
+            if relpath == f"derived/{_SNAPSHOTS_DIRNAME}" or relpath.startswith(f"derived/{_SNAPSHOTS_DIRNAME}/"):
                 continue
             try:
-                out[rel] = sha256_file(p)
+                file_hashes[relpath] = sha256_file(file_path)
             except OSError:
                 continue
-    return out
+    return file_hashes
 
 
 def _delta(before: dict[str, str], after: dict[str, str]) -> dict[str, str | None]:
     changed: dict[str, str | None] = {}
-    for rel, h in after.items():
-        if before.get(rel) != h:
-            changed[rel] = h
-    for rel in before:
-        if rel not in after:
-            changed[rel] = None
+    for relpath, file_hash in after.items():
+        if before.get(relpath) != file_hash:
+            changed[relpath] = file_hash
+    for relpath in before:
+        if relpath not in after:
+            changed[relpath] = None
     return changed
 
 
-def render_verify_md(wd: Workdir, rec: dict) -> str:
+def render_verify_md(workdir: Workdir, verify_record: dict) -> str:
     lines = ["# Verify", "",
-             f"- lock hash: `{rec['lock_hash']}`",
-             f"- locked variant: `{rec['variant']}` (body `{rec['body_hash'][:12]}`)",
-             f"- tolerance: `{rec['tolerance_text']}`",
-             f"- status: {rec['status']}", ""]
+             f"- lock hash: `{verify_record['lock_hash']}`",
+             f"- locked variant: `{verify_record['variant']}` (body `{verify_record['body_hash'][:12]}`)",
+             f"- tolerance: `{verify_record['tolerance_text']}`",
+             f"- status: {verify_record['status']}", ""]
     lines.append("## Snapshots and drift")
     lines.append("")
-    for alias in sorted(rec["aliases"]):
-        r = rec["aliases"][alias]
-        if r.get("kind") == "live-only":
+    for alias in sorted(verify_record["aliases"]):
+        alias_verify_record = verify_record["aliases"][alias]
+        if alias_verify_record.get("kind") == "live-only":
             lines.append(f"- {alias}: fingerprint (live-only, no materialized snapshot)")
         else:
-            lines.append(f"- {alias}: snapshot `{r.get('snapshot_dir')}`, combined `{str(r.get('combined'))[:12]}`")
-        drift = r.get("drift")
+            lines.append(f"- {alias}: snapshot `{alias_verify_record.get('snapshot_dir')}`, combined `{str(alias_verify_record.get('combined'))[:12]}`")
+        drift = alias_verify_record.get("drift")
         if drift:
             lines.append(f"  - drift: {drift}")
         else:
@@ -822,28 +822,28 @@ def render_verify_md(wd: Workdir, rec: dict) -> str:
     lines.append("")
     lines.append("## Replays")
     lines.append("")
-    for rp in rec.get("replays", []):
-        lines.append(f"- run `{rp['run_id']}` (seed {rp['seed']}): exit {rp['returncode']}, "
-                     f"{'against snapshot overlay' if rp.get('overlay') else 'against live data'}")
-    if rec.get("agreement"):
-        lines.append(f"- agreement: {rec['agreement']}")
+    for replay_record in verify_record.get("replays", []):
+        lines.append(f"- run `{replay_record['run_id']}` (seed {replay_record['seed']}): exit {replay_record['returncode']}, "
+                     f"{'against snapshot overlay' if replay_record.get('overlay') else 'against live data'}")
+    if verify_record.get("agreement"):
+        lines.append(f"- agreement: {verify_record['agreement']}")
     lines.append("")
     lines.append("## Correction evals")
     lines.append("")
-    matched = rec.get("evals_matched", 0)
-    passed = rec.get("evals_passed", 0)
+    matched = verify_record.get("evals_matched", 0)
+    passed = verify_record.get("evals_passed", 0)
     lines.append(f"- {matched} matched, {passed} passed")
-    for e in rec.get("evals", []):
-        lines.append(f"- {e['case']}: {e['status']} — {e['note']}")
-    if rec.get("live_only_note"):
+    for eval_result in verify_record.get("evals", []):
+        lines.append(f"- {eval_result['case']}: {eval_result['status']} — {eval_result['note']}")
+    if verify_record.get("live_only_note"):
         lines.append("")
-        lines.append(f"NOTE: {rec['live_only_note']}")
+        lines.append(f"NOTE: {verify_record['live_only_note']}")
     lines.append("")
-    lines.append(f"Reproduce: `dda verify` in this workdir (locked variant `{rec['variant']}`).")
+    lines.append(f"Reproduce: `dda verify` in this workdir (locked variant `{verify_record['variant']}`).")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def do_verify(wd: Workdir) -> dict:
+def do_verify(workdir: Workdir) -> dict:
     """Replay the locked variant twice against the snapshot; record evidence.
 
     Writes `.analysis/verify.json` + `.analysis/verify.md` and returns the
@@ -851,145 +851,145 @@ def do_verify(wd: Workdir) -> dict:
     replay crashes raise.
     """
     from . import kernel as _kernel
-    lock, comp = _require_lock(wd)
-    vid = _kernel.locked_variant_id(wd)
-    if not vid:
+    spec_lock_record, lock_components = _require_lock(workdir)
+    variant_id = _kernel.locked_variant_id(workdir)
+    if not variant_id:
         raise DdaError("no locked variant: mark the reported variant first "
                        "(`dda variant --locked <id>`, §4.3)")
-    sp = _variant_script_path(wd, vid)
-    body = sp.read_text(encoding="utf-8")
+    script_path = _variant_script_path(workdir, variant_id)
+    body = script_path.read_text(encoding="utf-8")
     body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    frozen = _kernel.frozen_hash(wd, vid)
+    frozen = _kernel.frozen_hash(workdir, variant_id)
     if frozen and frozen != body_hash:
-        raise DdaError(f"locked variant {vid!r} changed since its freeze "
+        raise DdaError(f"locked variant {variant_id!r} changed since its freeze "
                        f"({frozen[:12]} vs {body_hash[:12]}); a changed script is a new variant id (§4.3)")
-    prof = load_profile(wd)
-    if prof is None:
+    profile = load_profile(workdir)
+    if profile is None:
         raise DdaError("no profile yet: run `dda profile` first (snapshots before results, §10.3)")
-    if prof.get("lock_hash") != comp.lock_hash:
+    if profile.get("lock_hash") != lock_components.lock_hash:
         raise DdaError("the profile predates the current lock (spec changed or amended): "
                        "re-run `dda profile` before `dda verify` (G5)")
     try:
-        tol_text = lockhash.parse_sections(wd.spec_path.read_text(encoding="utf-8")).get(
+        tol_text = lockhash.parse_sections(workdir.spec_path.read_text(encoding="utf-8")).get(
             "Reproduction tolerance", "")
     except (OSError, DdaError):
         tol_text = ""
-    glob, per_path = parse_tolerances(tol_text or "exact")
+    global_tolerance, per_path_tolerances = parse_tolerances(tol_text or "exact")
 
     # Snapshot integrity + live drift, per alias.
-    alias_recs: dict[str, dict] = {}
+    alias_verify_records: dict[str, dict] = {}
     overlay: dict[str, str] = {}
     overlay_sources: dict[str, str] = {}
     drift_any = False
-    for alias in sorted(comp.aliases):
-        prec = (prof.get("aliases") or {}).get(alias)
-        if prec is None:
+    for alias in sorted(lock_components.aliases):
+        alias_profile = (profile.get("aliases") or {}).get(alias)
+        if alias_profile is None:
             raise DdaError(f"profile has no entry for locked alias {alias!r}: re-run `dda profile`")
-        if prec.get("kind") == "live-only":
+        if alias_profile.get("kind") == "live-only":
             from .layout import load_config as _lc
-            loc = (_lc(wd).get("data_roots") or {}).get(alias) or {}
-            now_desc = {"hosts": sorted(loc.get("hosts") or []),
-                        "url_prefixes": sorted(loc.get("url_prefixes") or []),
-                        "tool_patterns": sorted(loc.get("tool_patterns") or []),
-                        "conn": loc.get("conn"), "pii": bool(loc.get("pii"))}
-            old_desc = {k: v for k, v in (prec.get("descriptor") or {}).items() if k in now_desc}
-            changed = now_desc != old_desc
+            locator = (_lc(workdir).get("data_roots") or {}).get(alias) or {}
+            current_descriptor = {"hosts": sorted(locator.get("hosts") or []),
+                        "url_prefixes": sorted(locator.get("url_prefixes") or []),
+                        "tool_patterns": sorted(locator.get("tool_patterns") or []),
+                        "conn": locator.get("conn"), "pii": bool(locator.get("pii"))}
+            profile_descriptor = {k: v for k, v in (alias_profile.get("descriptor") or {}).items() if k in current_descriptor}
+            changed = current_descriptor != profile_descriptor
             drift_any = drift_any or changed
-            alias_recs[alias] = {"kind": "live-only",
+            alias_verify_records[alias] = {"kind": "live-only",
                                  "drift": ("locator changed since profile" if changed else None)}
             continue
         # Verify the snapshot copies themselves (G7 snapshot re-check).
-        sdir = wd.root / (prec.get("snapshot_dir") or "")
-        files = prec.get("files") or {}
-        for live, f in files.items():
-            snap = sdir / (f.get("rel") or "")
-            if not snap.is_file():
-                raise DdaError(f"snapshot copy is missing: {prec.get('snapshot_dir')}/{f.get('rel')} "
+        snapshot_dir = workdir.root / (alias_profile.get("snapshot_dir") or "")
+        files = alias_profile.get("files") or {}
+        for live, file_entry in files.items():
+            snapshot_path = snapshot_dir / (file_entry.get("rel") or "")
+            if not snapshot_path.is_file():
+                raise DdaError(f"snapshot copy is missing: {alias_profile.get('snapshot_dir')}/{file_entry.get('rel')} "
                                f"(re-run `dda profile`, §10.3)")
-            if sha256_file(snap) != f.get("sha256"):
+            if sha256_file(snapshot_path) != file_entry.get("sha256"):
                 raise DdaError(f"snapshot copy changed since profile: "
-                               f"{prec.get('snapshot_dir')}/{f.get('rel')} "
+                               f"{alias_profile.get('snapshot_dir')}/{file_entry.get('rel')} "
                                f"(raw data is immutable; investigate before re-profiling, §3.2 case 8)")
         # Live drift: rehash the live files.
         drifts = []
-        for live, f in files.items():
-            lp = Path(live)
-            if not lp.is_absolute():
-                lp = wd.root / live
+        for live, file_entry in files.items():
+            live_path = Path(live)
+            if not live_path.is_absolute():
+                live_path = workdir.root / live
             try:
-                now = sha256_file(lp) if lp.is_file() else None
+                live_hash = sha256_file(live_path) if live_path.is_file() else None
             except OSError:
-                now = None
-            if now != f.get("sha256"):
-                drifts.append(f.get("rel") or live)
+                live_hash = None
+            if live_hash != file_entry.get("sha256"):
+                drifts.append(file_entry.get("rel") or live)
         if drifts:
             drift_any = drift_any or True
-        alias_recs[alias] = {"kind": "snapshot", "snapshot_dir": prec.get("snapshot_dir"),
-                             "combined": prec.get("combined"),
+        alias_verify_records[alias] = {"kind": "snapshot", "snapshot_dir": alias_profile.get("snapshot_dir"),
+                             "combined": alias_profile.get("combined"),
                              "drift": (f"live files changed since snapshot: {', '.join(sorted(drifts))}"
                                        if drifts else None)}
         for live in files:
             key = canonical_key(str(live))
-            prev = overlay_sources.get(key)
-            if prev is not None and canonical_path(prev) != canonical_path(str(live)):
+            previous_source = overlay_sources.get(key)
+            if previous_source is not None and canonical_path(previous_source) != canonical_path(str(live)):
                 raise DdaError(
-                    f"dda verify refused: profile source files {prev} and {live} differ only by letter case; "
+                    f"dda verify refused: profile source files {previous_source} and {live} differ only by letter case; "
                     f"rename one and re-run `dda profile` (§10.3)")
             overlay_sources[key] = str(live)
-            snap = _canon(wd, str(sdir / files[live]["rel"]))
-            overlay[key] = snap
-        for live_root, snap_root in (prec.get("roots") or {}).items():
-            overlay.setdefault(canonical_key(str(live_root)), _canon(wd, str(snap_root)))
+            snapshot_path = _canon(workdir, str(snapshot_dir / files[live]["rel"]))
+            overlay[key] = snapshot_path
+        for live_root, snap_root in (alias_profile.get("roots") or {}).items():
+            overlay.setdefault(canonical_key(str(live_root)), _canon(workdir, str(snap_root)))
 
     # Reference run: latest successful run of the locked body under this lock.
-    ref = None
-    for e in reversed(_kernel.run_entries(wd, vid)):
-        if (e.get("type") == "run" and e.get("lock_hash") == comp.lock_hash
-                and e.get("body_hash") == body_hash and e.get("returncode") == 0):
-            ref = e
+    reference_run = None
+    for run_entry in reversed(_kernel.run_entries(workdir, variant_id)):
+        if (run_entry.get("type") == "run" and run_entry.get("lock_hash") == lock_components.lock_hash
+                and run_entry.get("body_hash") == body_hash and run_entry.get("returncode") == 0):
+            reference_run = run_entry
             break
-    seed = int(ref["seed"]) if ref and ref.get("seed") is not None else None
+    seed = int(reference_run["seed"]) if reference_run and reference_run.get("seed") is not None else None
 
-    tmp = Path(tempfile.mkdtemp(prefix="dda-verify-"))
+    temp_dir = Path(tempfile.mkdtemp(prefix="dda-verify-"))
     try:
-        before = _tracked_hashes(wd)
+        before = _tracked_hashes(workdir)
         replays = []
         try:
-            r1 = _kernel.do_run(wd, vid, str(sp), [], session="", seed=seed,
-                                overlay=overlay or None, capture_dir=tmp / "r1")
+            replay_1 = _kernel.do_run(workdir, variant_id, str(script_path), [], session="", seed=seed,
+                                overlay=overlay or None, capture_dir=temp_dir / "r1")
         except DdaError as exc:
-            rec = {"lock_hash": comp.lock_hash, "variant": vid, "body_hash": body_hash,
-                   "tolerance_text": (tol_text or "exact").strip() or "exact", "aliases": alias_recs,
+            verify_record = {"lock_hash": lock_components.lock_hash, "variant": variant_id, "body_hash": body_hash,
+                   "tolerance_text": (tol_text or "exact").strip() or "exact", "aliases": alias_verify_records,
                    "replays": replays, "agreement": None, "status": f"error: replay crashed: {exc}",
                    "evals_matched": 0, "evals_passed": 0, "evals": [], "live_only_note": None}
-            (wd.analysis / VERIFY_JSON).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n",
+            (workdir.analysis / VERIFY_JSON).write_text(json.dumps(verify_record, indent=2, sort_keys=True) + "\n",
                                                   encoding="utf-8")
-            (wd.analysis / VERIFY_MD).write_text(render_verify_md(wd, rec), encoding="utf-8")
+            (workdir.analysis / VERIFY_MD).write_text(render_verify_md(workdir, verify_record), encoding="utf-8")
             raise
-        mid = _tracked_hashes(wd)
-        r2 = _kernel.do_run(wd, vid, str(sp), [], session="", seed=r1["seed"],
-                            overlay=overlay or None, capture_dir=tmp / "r2")
-        after = _tracked_hashes(wd)
+        mid = _tracked_hashes(workdir)
+        replay_2 = _kernel.do_run(workdir, variant_id, str(script_path), [], session="", seed=replay_1["seed"],
+                            overlay=overlay or None, capture_dir=temp_dir / "r2")
+        after = _tracked_hashes(workdir)
 
         # Diff: full stdout + outputs/derived deltas, replay1 vs replay2.
-        s1 = (tmp / "r1" / "stdout.txt").read_bytes()
-        s2 = (tmp / "r2" / "stdout.txt").read_bytes()
-        gkind, geps = tolerance_for("stdout", glob, per_path)
-        ok_out, note_out = compare_outputs(s1, s2, gkind, geps, "stdout")
+        stdout_1 = (temp_dir / "r1" / "stdout.txt").read_bytes()
+        stdout_2 = (temp_dir / "r2" / "stdout.txt").read_bytes()
+        stdout_tol_kind, stdout_tol_eps = tolerance_for("stdout", global_tolerance, per_path_tolerances)
+        stdout_matches, stdout_note = compare_outputs(stdout_1, stdout_2, stdout_tol_kind, stdout_tol_eps, "stdout")
         deltas = []
         for rel in sorted(set(_delta(before, mid)) | set(_delta(mid, after))):
-            h1 = mid.get(rel)
-            h2 = after.get(rel)
-            deltas.append((rel, h1, h2))
+            hash_1 = mid.get(rel)
+            hash_2 = after.get(rel)
+            deltas.append((rel, hash_1, hash_2))
         mismatches = []
-        agreements = [f"stdout: {note_out}"]
-        if not ok_out:
-            mismatches.append(f"stdout differs beyond tolerance ({note_out})")
-        for rel, h1, h2 in deltas:
-            if h1 is None or h2 is None:
+        agreements = [f"stdout: {stdout_note}"]
+        if not stdout_matches:
+            mismatches.append(f"stdout differs beyond tolerance ({stdout_note})")
+        for rel, hash_1, hash_2 in deltas:
+            if hash_1 is None or hash_2 is None:
                 mismatches.append(f"{rel}: present in one replay only")
                 continue
-            if h1 == h2:
+            if hash_1 == hash_2:
                 agreements.append(f"{rel}: byte-identical")
                 continue
             # Both replays write the same path in place, so equal hashes mean
@@ -998,17 +998,17 @@ def do_verify(wd: Workdir) -> dict:
             mismatches.append(f"{rel}: bytes differ between replays")
         # Per-replay distinct files (only in one delta side) were handled above.
         agreement = "; ".join(agreements)
-        for rp, rr in ((r1, "r1"), (r2, "r2")):
-            replays.append({"run_id": rp["run_id"], "seed": rp["seed"],
-                            "returncode": rp["returncode"],
+        for replay_result, replay_label in ((replay_1, "r1"), (replay_2, "r2")):
+            replays.append({"run_id": replay_result["run_id"], "seed": replay_result["seed"],
+                            "returncode": replay_result["returncode"],
                             "overlay": bool(overlay),
-                            "env_hash": rp.get("environment_hash")})
+                            "env_hash": replay_result.get("environment_hash")})
 
-        matched = match_evals(wd)
-        check_results = run_eval_checks(wd, matched)
+        matched = match_evals(workdir)
+        check_results = run_eval_checks(workdir, matched)
         evals_passed = sum(1 for e in check_results if e["status"] in ("pass", "no-check"))
         evals_failed = [e for e in check_results if e["status"] == "fail"]
-        live_only = [a for a, r in alias_recs.items() if r.get("kind") == "live-only"]
+        live_only = [a for a, r in alias_verify_records.items() if r.get("kind") == "live-only"]
         live_note = None
         if live_only and mismatches:
             live_note = ("irreproducible: live source drifted — aliases "
@@ -1021,11 +1021,11 @@ def do_verify(wd: Workdir) -> dict:
             status = "mismatch: " + "; ".join(mismatches[:3])
         else:
             status = "reproduced within tolerance"
-        rec = {"lock_hash": comp.lock_hash, "variant": vid, "body_hash": body_hash,
+        verify_record = {"lock_hash": lock_components.lock_hash, "variant": variant_id, "body_hash": body_hash,
                "tolerance_text": (tol_text or "exact").strip() or "exact",
-               "tolerance": {"global": list(glob), "per_path": {k: list(v) for k, v in per_path.items()}},
-               "aliases": alias_recs, "replays": replays,
-               "stdout_note": note_out,
+               "tolerance": {"global": list(global_tolerance), "per_path": {k: list(v) for k, v in per_path_tolerances.items()}},
+               "aliases": alias_verify_records, "replays": replays,
+               "stdout_note": stdout_note,
                "agreement": agreement if not mismatches else None,
                "mismatches": mismatches,
                "status": status,
@@ -1036,15 +1036,15 @@ def do_verify(wd: Workdir) -> dict:
                           "note": (next((c["note"] for c in check_results if c["case"] == m["case"]), ""))}
                          for m in matched],
                "live_only_note": live_note}
-        (wd.analysis / VERIFY_JSON).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n",
+        (workdir.analysis / VERIFY_JSON).write_text(json.dumps(verify_record, indent=2, sort_keys=True) + "\n",
                                               encoding="utf-8")
-        (wd.analysis / VERIFY_MD).write_text(render_verify_md(wd, rec), encoding="utf-8")
+        (workdir.analysis / VERIFY_MD).write_text(render_verify_md(workdir, verify_record), encoding="utf-8")
         from . import lineage as _lineage
-        _lineage.stage_event(wd, "verify", lock_hash=comp.lock_hash,
-                             version=lock.get("version"), variant=vid, status=status)
-        return rec
+        _lineage.stage_event(workdir, "verify", lock_hash=lock_components.lock_hash,
+                             version=spec_lock_record.get("version"), variant=variant_id, status=status)
+        return verify_record
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 __all__ = ["do_profile", "do_verify", "load_profile", "load_verify", "match_evals",
