@@ -78,6 +78,15 @@ class TestCaseCollidingSources(Base):
         # Both aliases point at ONE shared folder, each declaring one spelling.
         # Their canonical keys collide across aliases; a profile created before
         # the refusal existed can still contain both entries.
+        probe_dir = self.tmp / "case-probe"
+        probe_dir.mkdir()
+        probe_lower = probe_dir / "orders.csv"
+        probe_upper = probe_dir / "Orders.csv"
+        probe_lower.write_bytes(b"x")
+        probe_upper.write_bytes(b"x")
+        names = {p.name for p in probe_dir.iterdir() if p.name.lower() == "orders.csv"}
+        if len(names) < 2 or not probe_upper.is_file() or probe_upper.samefile(probe_lower):
+            self.skipTest("filesystem is case-insensitive; two names are one file")
         shared = self.tmp / "shared"
         shared.mkdir()
         lower = shared / "orders.csv"
