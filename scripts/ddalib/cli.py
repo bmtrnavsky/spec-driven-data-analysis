@@ -179,9 +179,9 @@ def cmd_lock(args) -> int:
         return 0
     kind = "amendment" if args.amend else "lock"
     print(f"{kind} v{spec_lock_record['version']} {spec_lock_record['lock_hash'][:12]} — {spec_lock_record['label']}")
-    prior_exposure = {k: len(v) for k, v in spec_lock_record["exposure"].items() if v}
-    if prior_exposure:
-        print(f"  prior data reads found: {json.dumps(prior_exposure, sort_keys=True)}")
+    prior_exposure_counts = {k: len(v) for k, v in spec_lock_record["exposure"].items() if v}
+    if prior_exposure_counts:
+        print(f"  prior data reads found: {json.dumps(prior_exposure_counts, sort_keys=True)}")
     print(f"  committed {spec_lock_record['commit'][:12]}")
     return 0
 
