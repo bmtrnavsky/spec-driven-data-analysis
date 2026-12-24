@@ -39,11 +39,11 @@ def append(workdir: Workdir, kind: str, what_happened: str, reason: str, step: s
         raise DdaError("a deviation needs what happened (--why too): the record is the point")
     from . import approvals as _approvals
     workdir.require_initialized()
-    lock = lockstate.read_lock(workdir) or {}
+    spec_lock_record = lockstate.read_lock(workdir) or {}
     deviation_record = {"type": kind, "what": what_happened[:500], "why": reason[:500],
-           "plan": (_approvals.current_digest(workdir, "plan") or "")[:16],
-           "lock": str(lock.get("lock_hash") or "")[:16],
-           "session": os.environ.get("HERMES_SESSION_ID") or ""}
+                        "plan": (_approvals.current_digest(workdir, "plan") or "")[:16],
+                        "lock": str(spec_lock_record.get("lock_hash") or "")[:16],
+                        "session": os.environ.get("HERMES_SESSION_ID") or ""}
     if step:
         deviation_record["step"] = str(step).upper()[:8]
     chain.append(log_path(workdir), deviation_record)
