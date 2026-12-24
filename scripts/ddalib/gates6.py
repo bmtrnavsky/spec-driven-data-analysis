@@ -75,53 +75,53 @@ def _has_formula(text: str) -> bool:
     return bool(_FORMULA_RE.search(unicodedata.normalize("NFKC", text)))
 
 
-def gate_g1(wd: Workdir) -> tuple[bool, str, dict]:
+def gate_g1(workdir: Workdir) -> tuple[bool, str, dict]:
     """Define gate: metrics resolve to recomputing pins, sources to aliases,
     the define-time declarations are stated, and no inline formulas appear."""
-    wd.require_initialized()
-    text = read_text_lf(wd.spec_path)
-    sections = lockhash.parse_sections(text)
+    workdir.require_initialized()
+    spec_text = read_text_lf(workdir.spec_path)
+    sections = lockhash.parse_sections(spec_text)
     problems: list[str] = []
-    for sec in REQUIRED_SECTIONS:
-        if not lockhash.normalize_ws(sections.get(sec, "")):
-            problems.append(f"G1 fail: '## {sec}' is empty (state it before defining metrics)")
-    metrics = sections.get("Metrics", "")
-    pins = sorted({m.group(0) for m in lockhash.PIN_RE.finditer(metrics)})
+    for section_name in REQUIRED_SECTIONS:
+        if not lockhash.normalize_ws(sections.get(section_name, "")):
+            problems.append(f"G1 fail: '## {section_name}' is empty (state it before defining metrics)")
+    metrics_section = sections.get("Metrics", "")
+    pins = sorted({m.group(0) for m in lockhash.PIN_RE.finditer(metrics_section)})
     if not pins:
         problems.append("G1 fail: Metrics names no registry pin (name@version#hash)")
     # A pin may resolve to a proposal before the plan yes; every other lock
     # failure (an unknown config alias above all) still fails G1 here.
-    proposed: list[str] = []
-    pin_problems = 0
+    proposed_pins: list[str] = []
+    pin_problem_count = 0
     for pin in pins:
         try:
-            _d, _text, is_proposed = lockhash.resolve_pin_any(wd, pin)
+            _definition, _definition_text, is_proposed = lockhash.resolve_pin_any(workdir, pin)
         except DdaError as exc:
             problems.append(f"G1 fail: {exc}")
-            pin_problems += 1
+            pin_problem_count += 1
             continue
         if is_proposed:
-            proposed.append(pin)
+            proposed_pins.append(pin)
     # lockhash.compute() resolves pins from the registry only; with
     # allow_proposals it also accepts a proposal pin, so the alias/format
     # checks still run before the plan yes. `dda lock` itself never does.
-    if pins and not pin_problems:
+    if pins and not pin_problem_count:
         try:
-            lockhash.compute(wd, allow_proposals=True)
+            lockhash.compute(workdir, allow_proposals=True)
         except DdaError as exc:
             return False, f"G1 fail: {exc}", {}
-    for line in metrics.split("\n"):
+    for line in metrics_section.split("\n"):
         stripped = line.strip()
         if not stripped:
             continue
-        m = _METRIC_LINE_RE.match(_MARKER_RE.sub("", stripped))
-        if not m:
+        metric_match = _METRIC_LINE_RE.match(_MARKER_RE.sub("", stripped))
+        if not metric_match:
             problems.append(f"G1 fail: Metrics line is not pins-only grammar: {stripped[:60]}")
         else:
-            rest = (m.group("alias") or "") + " " + (m.group("prose") or "")
-            if lockhash.PIN_RE.search(m.group("prose") or ""):
+            alias_and_prose = (metric_match.group("alias") or "") + " " + (metric_match.group("prose") or "")
+            if lockhash.PIN_RE.search(metric_match.group("prose") or ""):
                 problems.append(f"G1 fail: Metrics line names more than one pin: {stripped[:60]}")
-            elif _has_formula(rest):
+            elif _has_formula(alias_and_prose):
                 problems.append(f"G1 fail: inline formula in Metrics: {stripped[:60]}")
         if len(problems) >= 6:
             break
@@ -131,29 +131,29 @@ def gate_g1(wd: Workdir) -> tuple[bool, str, dict]:
     # ("Specs cite pins only; inline formulas in a spec fail G1") is
     # downgraded accordingly — see SPEC.md.
     warnings: list[str] = []
-    for sec, sec_body in sections.items():
-        if sec == "Metrics":
+    for section_name, section_body in sections.items():
+        if section_name == "Metrics":
             continue
-        label = "preamble" if sec == lockhash.PREAMBLE else sec
-        for line in sec_body.split("\n"):
+        section_label = "preamble" if section_name == lockhash.PREAMBLE else section_name
+        for line in section_body.split("\n"):
             stripped = line.strip()
             if not stripped:
                 continue
-            rest = lockhash.PIN_RE.sub("", stripped)
-            if _has_formula(_MARKER_RE.sub("", rest)):
-                warnings.append(f"prose formula in {label}: {stripped[:60]}")
+            line_without_pins = lockhash.PIN_RE.sub("", stripped)
+            if _has_formula(_MARKER_RE.sub("", line_without_pins)):
+                warnings.append(f"prose formula in {section_label}: {stripped[:60]}")
                 break
         if len(warnings) >= 6:
             break
     if problems:
         return False, "; ".join(problems[:6]), {}
-    msg = f"G1 pass: {len(pins)} pin(s) resolve, aliases known, define-time declarations stated"
-    if proposed:
-        msg += (f"; proposed — merged by `dda approve plan`: {', '.join(proposed)} "
-                "(the lock still requires the registry copy)")
+    message = f"G1 pass: {len(pins)} pin(s) resolve, aliases known, define-time declarations stated"
+    if proposed_pins:
+        message += (f"; proposed — merged by `dda approve plan`: {', '.join(proposed_pins)} "
+                    "(the lock still requires the registry copy)")
     if warnings:
-        msg += f" (warnings: {'; '.join(warnings[:6])})"
-    return True, msg, {
+        message += f" (warnings: {'; '.join(warnings[:6])})"
+    return True, message, {
         "pins": pins,
         "warnings": warnings,
     }
