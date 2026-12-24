@@ -22,125 +22,125 @@ LABELS = ("pre-data", "pre-data (prior exposure)", "post-data", "post-data (unbo
 
 
 def worst_label(*labels: str | None) -> str | None:
-    known = [l for l in labels if l in LABELS]
-    return max(known, key=LABELS.index) if known else None
+    known_labels = [label for label in labels if label in LABELS]
+    return max(known_labels, key=LABELS.index) if known_labels else None
 
 
-def cache_path(wd: Workdir) -> Path:
-    suffix = f"--{wd.milestone}" if wd.milestone else ""
-    return dda_home() / "state" / f"{wd.id}{suffix}.json"
+def cache_path(workdir: Workdir) -> Path:
+    milestone_suffix = f"--{workdir.milestone}" if workdir.milestone else ""
+    return dda_home() / "state" / f"{workdir.id}{milestone_suffix}.json"
 
 
-def read_lock(wd: Workdir) -> dict | None:
+def read_lock(workdir: Workdir) -> dict | None:
     try:
-        raw = wd.lock_path.read_bytes()
+        raw_bytes = workdir.lock_path.read_bytes()
     except FileNotFoundError:
         return None
     try:
-        lock = json.loads(raw)
+        spec_lock_record = json.loads(raw_bytes)
     except ValueError:
-        raise DdaError(f"{wd.lock_path} is not valid JSON (edited?); run `dda verify-chain`") from None
-    if not isinstance(lock, dict) or lock.get("format") != LOCK_FILE_FORMAT:
-        raise DdaError(f"{wd.lock_path} has an unknown format")
-    lock["_file_sha"] = hashlib.sha256(raw).hexdigest()
-    return lock
+        raise DdaError(f"{workdir.lock_path} is not valid JSON (edited?); run `dda verify-chain`") from None
+    if not isinstance(spec_lock_record, dict) or spec_lock_record.get("format") != LOCK_FILE_FORMAT:
+        raise DdaError(f"{workdir.lock_path} has an unknown format")
+    spec_lock_record["_file_sha"] = hashlib.sha256(raw_bytes).hexdigest()
+    return spec_lock_record
 
 
-def _stat(p: Path):
+def _stat(path: Path):
     try:
-        st = p.stat()
-        return [st.st_mtime_ns, st.st_size]
+        stat_result = path.stat()
+        return [stat_result.st_mtime_ns, stat_result.st_size]
     except FileNotFoundError:
         return None
 
 
-def _spec_hash(p: Path) -> str:
-    return lockhash.sha256_hex(lockhash.normalized_spec(read_text_lf(p)))
+def _spec_hash(spec_path: Path) -> str:
+    return lockhash.sha256_hex(lockhash.normalized_spec(read_text_lf(spec_path)))
 
 
-def _config_hash(p: Path) -> str:
-    return lockhash.sha256_hex(read_text_lf(p))
+def _config_hash(config_path: Path) -> str:
+    return lockhash.sha256_hex(read_text_lf(config_path))
 
 
-def tracked_files(wd: Workdir, lock: dict) -> dict[str, tuple[Path, str, object]]:
+def tracked_files(workdir: Workdir, spec_lock_record: dict) -> dict[str, tuple[Path, str, object]]:
     """{key: (path, expected_hash, hash_fn)} for every file the lock depends on."""
     files = {
-        "spec": (wd.spec_path, lock["spec_hash"], _spec_hash),
-        "config": (wd.config_path, lock["config_hash"], _config_hash),
+        "spec": (workdir.spec_path, spec_lock_record["spec_hash"], _spec_hash),
+        "config": (workdir.config_path, spec_lock_record["config_hash"], _config_hash),
     }
-    for pin in lock.get("pins", []):
-        name, rest = pin.split("@", 1)
-        expected = rest.split("#", 1)[1]
-        files[f"def:{name}"] = (wd.definitions / f"{name}.md",
-                                expected, lambda p, n=name: lockhash.load_definition(wd, n).content_hash)
+    for pin in spec_lock_record.get("pins", []):
+        definition_name, version_and_hash = pin.split("@", 1)
+        expected_hash = version_and_hash.split("#", 1)[1]
+        files[f"def:{definition_name}"] = (workdir.definitions / f"{definition_name}.md",
+                                           expected_hash, lambda _path, def_name=definition_name: lockhash.load_definition(workdir, def_name).content_hash)
     return files
 
 
-def write_cache(wd: Workdir, lock: dict) -> None:
+def write_cache(workdir: Workdir, spec_lock_record: dict) -> None:
     from .chain import _write_json_atomic
-    entries = {}
-    for key, (path, _exp, fn) in tracked_files(wd, lock).items():
-        st = _stat(path)
-        entries[key] = {"stat": st, "hash": fn(path) if st else None}
-    _write_json_atomic(cache_path(wd), {"lock_hash": lock["lock_hash"], "lock_file_sha": lock["_file_sha"],
-                                        "version": lock["version"], "files": entries})
+    cached_files = {}
+    for file_key, (path, _expected_hash, hash_fn) in tracked_files(workdir, spec_lock_record).items():
+        file_stat = _stat(path)
+        cached_files[file_key] = {"stat": file_stat, "hash": hash_fn(path) if file_stat else None}
+    _write_json_atomic(cache_path(workdir), {"lock_hash": spec_lock_record["lock_hash"], "lock_file_sha": spec_lock_record["_file_sha"],
+                                        "version": spec_lock_record["version"], "files": cached_files})
 
 
-def quick_status(wd: Workdir) -> tuple[str, str, dict | None]:
+def quick_status(workdir: Workdir) -> tuple[str, str, dict | None]:
     """(state, detail, lock). state: none | valid | spec-changed | config-changed |
     definitions-changed | tampered."""
     try:
-        lock = read_lock(wd)
+        spec_lock_record = read_lock(workdir)
     except DdaError as exc:
         return "tampered", str(exc), None
     try:
-        with open(cache_path(wd), "r", encoding="utf-8") as fh:
-            cache = json.load(fh)
+        with open(cache_path(workdir), "r", encoding="utf-8") as cache_file:
+            cache = json.load(cache_file)
     except (FileNotFoundError, ValueError):
         cache = None
-    if lock is None:
+    if spec_lock_record is None:
         if cache:
             return "tampered", "spec.lock is missing but dda recorded a lock for this workdir", None
         return "none", "no lock yet", None
     if cache is None:
         # Rebuild the cache only from a lock the ledger agrees with.
         from .ledger import last_lock_record
-        rec = last_lock_record(wd)
-        if not rec or rec.get("lock_hash") != lock.get("lock_hash"):
-            return "tampered", "spec.lock does not match the last ledger lock entry", lock
-        write_cache(wd, lock)
-        with open(cache_path(wd), "r", encoding="utf-8") as fh:
-            cache = json.load(fh)
-    if cache.get("lock_file_sha") != lock["_file_sha"] or cache.get("lock_hash") != lock.get("lock_hash"):
-        return "tampered", "spec.lock changed outside `dda lock`", lock
-    changed = False
+        ledger_lock_record = last_lock_record(workdir)
+        if not ledger_lock_record or ledger_lock_record.get("lock_hash") != spec_lock_record.get("lock_hash"):
+            return "tampered", "spec.lock does not match the last ledger lock entry", spec_lock_record
+        write_cache(workdir, spec_lock_record)
+        with open(cache_path(workdir), "r", encoding="utf-8") as cache_file:
+            cache = json.load(cache_file)
+    if cache.get("lock_file_sha") != spec_lock_record["_file_sha"] or cache.get("lock_hash") != spec_lock_record.get("lock_hash"):
+        return "tampered", "spec.lock changed outside `dda lock`", spec_lock_record
+    cache_updated = False
     state = "valid"
-    detail = f"lock v{lock['version']} valid"
-    order = {"spec": "spec-changed", "config": "config-changed"}
-    for key, (path, expected, fn) in tracked_files(wd, lock).items():
-        entry = cache["files"].get(key) or {}
-        st = _stat(path)
-        if st is None:
-            cur = None
-        elif entry.get("stat") == st:
-            cur = entry.get("hash")
+    detail = f"lock v{spec_lock_record['version']} valid"
+    changed_state_by_key = {"spec": "spec-changed", "config": "config-changed"}
+    for file_key, (path, expected_hash, hash_fn) in tracked_files(workdir, spec_lock_record).items():
+        cached_entry = cache["files"].get(file_key) or {}
+        file_stat = _stat(path)
+        if file_stat is None:
+            current_hash = None
+        elif cached_entry.get("stat") == file_stat:
+            current_hash = cached_entry.get("hash")
         else:
             try:
-                cur = fn(path)
+                current_hash = hash_fn(path)
             except DdaError:
-                cur = "unparseable"
-            cache["files"][key] = {"stat": st, "hash": cur}
-            changed = True
-        if cur != expected and state == "valid":
-            state = order.get(key, "definitions-changed")
-            detail = f"{path.name} differs from lock v{lock['version']}"
-    if changed:
+                current_hash = "unparseable"
+            cache["files"][file_key] = {"stat": file_stat, "hash": current_hash}
+            cache_updated = True
+        if current_hash != expected_hash and state == "valid":
+            state = changed_state_by_key.get(file_key, "definitions-changed")
+            detail = f"{path.name} differs from lock v{spec_lock_record['version']}"
+    if cache_updated:
         try:
             from .chain import _write_json_atomic
-            _write_json_atomic(cache_path(wd), cache)
+            _write_json_atomic(cache_path(workdir), cache)
         except Exception:
             pass
-    return state, detail, lock
+    return state, detail, spec_lock_record
 
 
 __all__ = ["read_lock", "quick_status", "write_cache", "cache_path", "LABELS", "worst_label", "LOCK_FILE_FORMAT"]
