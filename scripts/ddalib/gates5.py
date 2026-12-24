@@ -33,14 +33,14 @@ def _terminator_class() -> str:
     full-range category walk runs once per process."""
     global _TERMINATOR_CLASS
     if _TERMINATOR_CLASS is None:
-        keep = _TERMINATOR_KEEP
-        chars = sorted(
+        kept_punctuation = _TERMINATOR_KEEP
+        terminator_chars = sorted(
             chr(code)
             for code in range(0x110000)
             if (chr(code) == "/" or unicodedata.category(chr(code)) in ("Po", "Pd"))
-            and chr(code) not in keep
+            and chr(code) not in kept_punctuation
         )
-        _TERMINATOR_CLASS = "[" + "".join(re.escape(c) for c in chars) + "]+"
+        _TERMINATOR_CLASS = "[" + "".join(re.escape(c) for c in terminator_chars) + "]+"
     return _TERMINATOR_CLASS
 _INVISIBLE_RE = re.compile(
     "[\u00ad\u034f\u180e\u200b\u200c\u200d\u200e\u200f"
@@ -69,104 +69,104 @@ def _sentence_fragments(question: str) -> list[str]:
     ``Mrs.``, ``Dr.``, ``e.g.``, ...). Zero-width and other invisible
     characters are stripped first so they cannot hide a boundary.
     """
-    flat = unicodedata.normalize("NFKC", " ".join(question.split()))
-    flat = _INVISIBLE_RE.sub("", flat)
-    flat = _ABBREV_RE.sub(lambda m: m.group(0).replace(".", "\x00"), flat)
-    masked = re.sub(r"(?<=\d)[.:/](?=\d)", "\x00", flat)
+    normalized = unicodedata.normalize("NFKC", " ".join(question.split()))
+    normalized = _INVISIBLE_RE.sub("", normalized)
+    normalized = _ABBREV_RE.sub(lambda m: m.group(0).replace(".", "\x00"), normalized)
+    masked = re.sub(r"(?<=\d)[.:/](?=\d)", "\x00", normalized)
     masked = re.sub(r"(?<=[A-Za-z0-9])/(?=[A-Za-z0-9])", "\x01", masked)
-    parts = re.split(_terminator_class(), masked)
-    out = []
-    for p in parts:
-        p = p.replace("\x00", ".").replace("\x01", "/")
-        if p.strip():
-            out.append(p)
-    return out
+    raw_fragments = re.split(_terminator_class(), masked)
+    fragments = []
+    for fragment in raw_fragments:
+        fragment = fragment.replace("\x00", ".").replace("\x01", "/")
+        if fragment.strip():
+            fragments.append(fragment)
+    return fragments
 
 
-def gate_g0(wd: Workdir) -> tuple[bool, str, dict]:
+def gate_g0(workdir: Workdir) -> tuple[bool, str, dict]:
     """Intake gate: question stated as one sentence; decision it informs named."""
-    wd.require_initialized()
-    text = read_text_lf(wd.spec_path)
-    sections = lockhash.parse_sections(text)
-    q = sections.get("Question", "").strip()
-    d = (sections.get("Decision it informs", "") or sections.get("Decision", "")).strip()
-    if not q:
+    workdir.require_initialized()
+    spec_text = read_text_lf(workdir.spec_path)
+    sections = lockhash.parse_sections(spec_text)
+    question = sections.get("Question", "").strip()
+    decision = (sections.get("Decision it informs", "") or sections.get("Decision", "")).strip()
+    if not question:
         return False, "G0 fail: no Question section in spec.md", {}
-    if not d:
+    if not decision:
         return False, "G0 fail: no Decision section in spec.md", {}
-    if len(_sentence_fragments(q)) > 1:
+    if len(_sentence_fragments(question)) > 1:
         return False, "G0 fail: question is not one sentence", {}
-    return True, "G0 pass: question and decision stated", {"question": q[:120]}
+    return True, "G0 pass: question and decision stated", {"question": question[:120]}
 
 
-def gate_g8(wd: Workdir, report: str | None = None) -> tuple[bool, str, dict]:
+def gate_g8(workdir: Workdir, report: str | None = None) -> tuple[bool, str, dict]:
     """Report gate: footer values recompute; labels present; sign-off at PUBLISH."""
     from . import footer as _footer
     from pathlib import Path as _Path
-    wd.require_initialized()
-    lock = lockstate.read_lock(wd)
-    if not lock:
+    workdir.require_initialized()
+    spec_lock_record = lockstate.read_lock(workdir)
+    if not spec_lock_record:
         return False, "G8 fail: no spec.lock (run `dda lock` first)", {}
-    state, detail, _ = lockstate.quick_status(wd)
-    if state != "valid":
-        return False, "G8 fail: lock not valid (%s: %s)" % (state, detail), {}
+    lock_state, lock_detail, _ = lockstate.quick_status(workdir)
+    if lock_state != "valid":
+        return False, "G8 fail: lock not valid (%s: %s)" % (lock_state, lock_detail), {}
     if report is not None:
-        p = _Path(report)
-        if p.is_absolute() or ".." in p.parts:
+        report_relpath = _Path(report)
+        if report_relpath.is_absolute() or ".." in report_relpath.parts:
             return False, "G8 fail: --report must be a workdir-relative path without '..'", {}
-        target = wd.root / p
+        report_path = workdir.root / report_relpath
         try:
-            resolved_root = wd.root.resolve()
-            target.resolve().relative_to(resolved_root)
+            resolved_root = workdir.root.resolve()
+            report_path.resolve().relative_to(resolved_root)
         except (OSError, ValueError):
             return False, "G8 fail: --report escapes the workdir", {}
-        if not target.is_file():
+        if not report_path.is_file():
             return False, "G8 fail: --report %s does not exist" % report, {}
-        targets = [target]
-        repdir = wd.root / "reports"
-        others = 0
-        if repdir.is_dir():
+        report_paths = [report_path]
+        reports_dir = workdir.root / "reports"
+        unchecked_report_count = 0
+        if reports_dir.is_dir():
             try:
-                tres = target.resolve()
+                resolved_report = report_path.resolve()
             except OSError:
-                tres = target
-            others = sum(1 for q in repdir.rglob("*.md") if q.resolve() != tres)
-        if others:
+                resolved_report = report_path
+            unchecked_report_count = sum(1 for candidate_report in reports_dir.rglob("*.md") if candidate_report.resolve() != resolved_report)
+        if unchecked_report_count:
             # A selective pass that leaves other reports unchecked is a
             # bypass, not a gate: a footerless sibling would go unverified
             # while the verdict says pass. Fail and name the scope.
             return False, (f"G8 fail: --report {report} checks one report while "
-                           f"{others} other report(s) go unchecked "
+                           f"{unchecked_report_count} other report(s) go unchecked "
                            f"(run default-scope `dda gate G8` to check all)"), {}
         scope_note = " (scope: --report %s)" % report
     else:
         scope_note = ""
-        targets = []
-        answer = wd.analysis / "answer.md"
-        if answer.is_file():
-            if _footer.extract(read_text_lf(answer)) is None:
+        report_paths = []
+        answer_path = workdir.analysis / "answer.md"
+        if answer_path.is_file():
+            if _footer.extract(read_text_lf(answer_path)) is None:
                 return False, ("G8 fail: .analysis/answer.md present without a verifiable "
                                 "provenance footer (run `dda report` to stamp it)"), {}
-            targets.append(answer)
-        repdir = wd.root / "reports"
-        if repdir.exists():
+            report_paths.append(answer_path)
+        reports_dir = workdir.root / "reports"
+        if reports_dir.exists():
             # Recursive: a nested reports/**/*.md never checked is a report
             # that never verifies (§11 smuggling surface).
-            targets.extend(sorted(repdir.rglob("*.md")))
-        if not targets:
+            report_paths.extend(sorted(reports_dir.rglob("*.md")))
+        if not report_paths:
             return False, "G8 fail: no report (write .analysis/answer.md or reports/<slug>.md)", {}
-    bad: list[str] = []
-    for target in targets:
-        short = _footer.is_short_target(target.resolve())
-        for problem in _footer.check(wd, read_text_lf(target), short=short):
-            bad.append("%s: %s" % (target.name, problem))
-            if len(bad) >= 6:
+    footer_problems: list[str] = []
+    for report_path in report_paths:
+        is_short_report = _footer.is_short_target(report_path.resolve())
+        for problem in _footer.check(workdir, read_text_lf(report_path), short=is_short_report):
+            footer_problems.append("%s: %s" % (report_path.name, problem))
+            if len(footer_problems) >= 6:
                 break
-        if len(bad) >= 6:
+        if len(footer_problems) >= 6:
             break
-    if bad:
-        return False, "G8 fail: footer does not verify: " + "; ".join(bad[:6]) + scope_note, {}
-    tier = (lock.get("tier") or "EXPLORE").upper()
+    if footer_problems:
+        return False, "G8 fail: footer does not verify: " + "; ".join(footer_problems[:6]) + scope_note, {}
+    tier = (spec_lock_record.get("tier") or "EXPLORE").upper()
     if tier == "PUBLISH":
         # M1/M3: PUBLISH needs a verified human SIGNOFF for the release
         # digest (report bytes incl. footer + lock hash + verify.md hash +
@@ -174,14 +174,14 @@ def gate_g8(wd: Workdir, report: str | None = None) -> tuple[bool, str, dict]:
         # artifact. The evaluator additionally forces G8 to fail whenever
         # any earlier gate fails.
         from . import requirements as _requirements
-        ok, req_notes, _info = _requirements.require(wd, "G8")
-        if not ok:
+        signoff_holds, signoff_notes, _info = _requirements.require(workdir, "G8")
+        if not signoff_holds:
             return False, "G8 fail: PUBLISH needs a verified human sign-off for this report: " + \
-                "; ".join(req_notes), {
+                "; ".join(signoff_notes), {
                     "major": "PUBLISH needs the user's own sign-off (`dda approve signoff`); "
                              "a plan yes never covers publishing (§7.1)"}
-    names = ", ".join(t.name for t in targets)
-    return True, "G8 pass: report(s) %s footer verifies%s" % (names, scope_note), {}
+    report_names = ", ".join(path.name for path in report_paths)
+    return True, "G8 pass: report(s) %s footer verifies%s" % (report_names, scope_note), {}
 
 
 # ---------- committed-file allowlist (M5) ----------
@@ -194,32 +194,32 @@ def gate_g8(wd: Workdir, report: str | None = None) -> tuple[bool, str, dict]:
 # Anything else committed — a stray script, an extra data file the safety
 # scan cannot classify — fails G9 with the path named.
 
-def _g9_governance_patterns(wd) -> tuple[set[str], list]:
+def _g9_governance_patterns(workdir) -> tuple[set[str], list]:
     """(exact governance relpaths, regex patterns) for dda's own files."""
     from . import lineage as _lineage
-    exact: set[str] = set()
+    exact_relpaths: set[str] = set()
 
-    def add(p) -> None:
+    def add(path) -> None:
         try:
-            exact.add(p.relative_to(wd.root).as_posix())
+            exact_relpaths.add(path.relative_to(workdir.root).as_posix())
         except ValueError:
             pass
 
     from .ledger import audit_log, approvals_index, runs_log, specs_tried, workdir_chains
-    add(wd.config_path)
-    add(wd.lock_path)
-    add(wd.root / ".gitignore")
-    add(wd.analysis / "profile.json")
-    add(wd.analysis / "verify.json")
-    add(wd.analysis / "profile.md")
-    add(wd.analysis / "verify.md")
-    add(audit_log(wd))
-    add(approvals_index(wd))
-    add(runs_log(wd))
-    add(specs_tried(wd))
-    add(_lineage.lineage_log(wd))
-    for chained in workdir_chains(wd):
-        add(chained)
+    add(workdir.config_path)
+    add(workdir.lock_path)
+    add(workdir.root / ".gitignore")
+    add(workdir.analysis / "profile.json")
+    add(workdir.analysis / "verify.json")
+    add(workdir.analysis / "profile.md")
+    add(workdir.analysis / "verify.md")
+    add(audit_log(workdir))
+    add(approvals_index(workdir))
+    add(runs_log(workdir))
+    add(specs_tried(workdir))
+    add(_lineage.lineage_log(workdir))
+    for chain_path in workdir_chains(workdir):
+        add(chain_path)
     patterns = [
         re.compile(r"^\.analysis/specs/v\d+\.md$"),
         re.compile(r"^\.analysis/(milestones/[a-z0-9_\-]+/)?ledger\.md$"),
@@ -230,10 +230,10 @@ def _g9_governance_patterns(wd) -> tuple[set[str], list]:
         re.compile(r"^\.analysis/approvals/[^/]+\.json$"),
         re.compile(r"^definitions/(?!proposals/)[^/]+\.md$"),
     ]
-    return exact, patterns
+    return exact_relpaths, patterns
 
 
-def _g9_allowlist_check(wd) -> tuple[list[str], dict]:
+def _g9_allowlist_check(workdir) -> tuple[list[str], dict]:
     """Check every committed file against the M5 allowlist.
 
     Returns (problems, manifest) where manifest maps each committed
@@ -243,75 +243,75 @@ def _g9_allowlist_check(wd) -> tuple[list[str], dict]:
     from . import approvals as _approvals
     from .matching import workdir_writable
     import hashlib as _hashlib
-    tracked = [t for t in _git(wd.root, "ls-files", "-z").stdout.split("\0") if t]
-    exact, patterns = _g9_governance_patterns(wd)
+    tracked_relpaths = [t for t in _git(workdir.root, "ls-files", "-z").stdout.split("\0") if t]
+    exact_relpaths, patterns = _g9_governance_patterns(workdir)
     try:
-        last = last_lock_record(wd) or {}
+        ledger_lock_record = last_lock_record(workdir) or {}
     except DdaError:
-        last = {}
+        ledger_lock_record = {}
     problems: list[str] = []
     manifest: dict[str, str] = {}
-    for rel in sorted(tracked):
-        norm = rel.strip()
-        if not norm or norm.startswith(".git/") or norm == ".git":
+    for raw_relpath in sorted(tracked_relpaths):
+        relpath = raw_relpath.strip()
+        if not relpath or relpath.startswith(".git/") or relpath == ".git":
             continue
-        if norm.rsplit("/", 1)[-1] == ".gitkeep":
+        if relpath.rsplit("/", 1)[-1] == ".gitkeep":
             continue  # git scaffolding placeholders, committed by `git add -A`
-        if workdir_writable(norm):
+        if workdir_writable(relpath):
             continue  # agent-writable work product (§6.2 allowlist)
-        if norm in exact or any(p.match(norm) for p in patterns):
+        if relpath in exact_relpaths or any(p.match(relpath) for p in patterns):
             try:
-                digest = _hashlib.sha256((wd.root / norm).read_bytes()).hexdigest()
+                file_sha256 = _hashlib.sha256((workdir.root / relpath).read_bytes()).hexdigest()
             except OSError as exc:
-                problems.append(f"{norm} (tracked but unreadable: {exc})")
+                problems.append(f"{relpath} (tracked but unreadable: {exc})")
                 continue
-            manifest[norm] = digest
-            if norm == wd.lock_path.relative_to(wd.root).as_posix():
-                want = str(last.get("lock_hash") or "")
+            manifest[relpath] = file_sha256
+            if relpath == workdir.lock_path.relative_to(workdir.root).as_posix():
+                expected_lock_hash = str(ledger_lock_record.get("lock_hash") or "")
                 try:
-                    got = json.loads((wd.root / norm).read_text(encoding="utf-8")).get("lock_hash")
+                    file_lock_hash = json.loads((workdir.root / relpath).read_text(encoding="utf-8")).get("lock_hash")
                 except (OSError, ValueError):
-                    got = None
-                if not want or got != want:
-                    problems.append(f"{norm} (lock_hash does not match the ledger head)")
-            m_appr = re.fullmatch(r"\.analysis/approvals/([^/]+)\.json", norm)
-            if m_appr:
-                stem = m_appr.group(1)
-                kind, _, artifact = stem.partition("-")
-                verdict = _approvals.verify_approval(wd, kind, artifact or None)
-                state = str(verdict.get("state", "missing"))
-                if state != "recorded":
-                    problems.append(f"{norm} (approval {state}: {verdict.get('reason', '')[:80]})")
+                    file_lock_hash = None
+                if not expected_lock_hash or file_lock_hash != expected_lock_hash:
+                    problems.append(f"{relpath} (lock_hash does not match the ledger head)")
+            approval_match = re.fullmatch(r"\.analysis/approvals/([^/]+)\.json", relpath)
+            if approval_match:
+                approval_stem = approval_match.group(1)
+                kind, _, artifact = approval_stem.partition("-")
+                approval_verdict = _approvals.verify_approval(workdir, kind, artifact or None)
+                approval_state = str(approval_verdict.get("state", "missing"))
+                if approval_state != "recorded":
+                    problems.append(f"{relpath} (approval {approval_state}: {approval_verdict.get('reason', '')[:80]})")
             continue
-        problems.append(f"{norm} (not on the committed-file allowlist, §11)")
+        problems.append(f"{relpath} (not on the committed-file allowlist, §11)")
     return problems, manifest
 
 
-def gate_g9(wd: Workdir) -> tuple[bool, str, dict]:
+def gate_g9(workdir: Workdir) -> tuple[bool, str, dict]:
     """Archive gate: everything committed, chains verify, no data/secrets in git,
     every committed file on the allowlist (M5)."""
     from .ledger import git_safety_scan, verify_all, _git
     import hashlib as _hashlib
-    wd.require_initialized()
-    lock = lockstate.read_lock(wd)
-    if not lock:
+    workdir.require_initialized()
+    spec_lock_record = lockstate.read_lock(workdir)
+    if not spec_lock_record:
         return False, "G9 fail: no spec.lock", {}
-    problems, _ = verify_all(wd)
-    if problems:
-        return False, "G9 fail: evidence chains broken: " + "; ".join(problems[:3]), {}
-    unsafe = git_safety_scan(wd)
-    if unsafe:
-        return False, "G9 fail: data/secret files in git: " + "; ".join(unsafe[:3]), {}
-    allow_problems, manifest = _g9_allowlist_check(wd)
-    if allow_problems:
-        return False, "G9 fail: committed file not allowlisted: " + "; ".join(allow_problems[:3]), {}
+    chain_problems, _ = verify_all(workdir)
+    if chain_problems:
+        return False, "G9 fail: evidence chains broken: " + "; ".join(chain_problems[:3]), {}
+    unsafe_paths = git_safety_scan(workdir)
+    if unsafe_paths:
+        return False, "G9 fail: data/secret files in git: " + "; ".join(unsafe_paths[:3]), {}
+    allowlist_problems, manifest = _g9_allowlist_check(workdir)
+    if allowlist_problems:
+        return False, "G9 fail: committed file not allowlisted: " + "; ".join(allowlist_problems[:3]), {}
     # Scope to the workdir: porcelain status covers the whole repo, so a
     # workdir nested in a bigger project would fail on unrelated dirt.
-    dirty = _git(wd.root, "status", "--porcelain", "--", ".").stdout
-    if dirty.strip():
+    git_status_output = _git(workdir.root, "status", "--porcelain", "--", ".").stdout
+    if git_status_output.strip():
         return False, "G9 fail: uncommitted changes present", {}
-    digest = _hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest()
-    return True, f"G9 pass: tree committed, chains verify, {len(manifest)} control file(s) manifest {digest[:12]}", {
+    manifest_digest = _hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8")).hexdigest()
+    return True, f"G9 pass: tree committed, chains verify, {len(manifest)} control file(s) manifest {manifest_digest[:12]}", {
         "allowlist_manifest": manifest,
-        "manifest_digest": digest,
+        "manifest_digest": manifest_digest,
     }
