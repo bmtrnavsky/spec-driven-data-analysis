@@ -1125,9 +1125,9 @@ def boot_ipc() -> tuple[PolicyCtx, dict]:
         pass
     status["seed"] = seed
     status["display"] = install_display_limit(ctx)
-    kernel_config = policy.get("kernel_yaml")
+    kernel_config_text = policy.get("kernel_yaml")
     status["environment_hash"] = _k.environment_hash(
-        versions, kernel_config.encode("utf-8") if isinstance(kernel_config, str) else None)
+        versions, kernel_config_text.encode("utf-8") if isinstance(kernel_config_text, str) else None)
     write_status(status)
     return ctx, status
 
@@ -1170,10 +1170,10 @@ def boot() -> tuple[Ctx, dict]:
     status["seed"] = seed
     status["display"] = install_display_limit(ctx)
     try:
-        kernel_config = (workdir.analysis / "kernel.yaml").read_bytes()
+        kernel_config_bytes = (workdir.analysis / "kernel.yaml").read_bytes()
     except OSError:
-        kernel_config = None
-    status["environment_hash"] = _k.environment_hash(versions, kernel_config)
+        kernel_config_bytes = None
+    status["environment_hash"] = _k.environment_hash(versions, kernel_config_bytes)
     write_status(status)
     return ctx, status
 
