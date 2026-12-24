@@ -192,10 +192,10 @@ def lockguard(ctx: Ctx) -> tuple[dict, int]:
                          "what you already saw under '## Prior exposure'.")
     if not aliases:
         return allow()
-    alias_list = ", ".join(sorted(aliases))
+    alias_text = ", ".join(sorted(aliases))
     config_error_note = f" (config.yaml did not parse: {ctx.config_error}; using the registered roots)" if ctx.config_error else ""
     if state == "none":
-        return block(f"dda lockguard: this call touches data root(s) {alias_list} before the spec is locked{config_error_note}. "
+        return block(f"dda lockguard: this call touches data root(s) {alias_text} before the spec is locked{config_error_note}. "
                      "Lock the spec (`dda lock`). Before lock the only allowed access is `dda meta <alias>` "
                      "(names, types, counts — no values, §3.3).")
     if state == "tampered":
