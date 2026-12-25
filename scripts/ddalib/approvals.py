@@ -487,7 +487,7 @@ def _git_ok(workdir: Workdir, *args) -> bool:
 # from git. `_only_added_file` therefore strips the workdir's repo prefix
 # (`git rev-parse --show-prefix`, "" at the root) so callers only ever see
 # workdir-relative paths, and blobs are read via `_show_blob`, which uses
-# git's `<rev>:./<path>` form (resolved against `-C wd.root`, i.e. the
+# git's `<rev>:./<path>` form (resolved against `-C workdir.root`, i.e. the
 # workdir) instead of the root-relative `<rev>:<path>`.
 
 def _repo_prefix(workdir: Workdir) -> str | None:

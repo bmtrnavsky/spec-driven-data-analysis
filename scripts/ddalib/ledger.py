@@ -961,7 +961,7 @@ def git_safety_scan(workdir: Workdir) -> list[str]:
     exempt_paths = _git_safety_evidence(workdir, spec_lock_record)
     known_patterns = _git_safety_known(workdir)
     tracked = [t for t in _git(workdir.root, "ls-files", "-z").stdout.split("\0") if t]
-    # `ls-files` paths are relative to `-C wd.root` (the workdir), but
+    # `ls-files` paths are relative to `-C workdir.root` (the workdir), but
     # porcelain `status` paths are always repo-ROOT-relative and cover the
     # whole repo. For a workdir nested in a bigger repo, scope status to the
     # workdir (`-- .`) and strip the repo prefix so both lists are
