@@ -296,7 +296,18 @@ def check(workdir: Workdir, report_text: str, short: bool = False) -> list[str]:
     required = list(SHORT_FIELDS if short else FULL_FIELDS)
     if not short and expected_values.get("has_plan"):
         required.append("deviations")  # required only once a plan yes exists
-    for field_name in required:
+    problems.extend(_field_presence_problems(fields, required))
+    problems.extend(_lock_field_problems(fields, expected_values, short))
+    problems.extend(_record_field_problems(fields, expected_values, short))
+    problems.extend(_review_field_problems(workdir, fields))
+    problems.extend(_phase8_field_problems(fields, expected_values))
+    return problems
+
+
+def _field_presence_problems(fields: dict[str, str], required_fields: list[str]) -> list[str]:
+    """Check required fields are present and no field keeps a placeholder; return the problems."""
+    problems = []
+    for field_name in required_fields:
         if field_name not in fields:
             problems.append(f"footer field missing: {field_name}")
         elif _PLACEHOLDER.match(fields[field_name].strip(" .`*")):
@@ -308,6 +319,12 @@ def check(workdir: Workdir, report_text: str, short: bool = False) -> list[str]:
             problems.append(f"footer field {field_name} keeps a <placeholder>: {raw_value.strip()[:60]}")
         if "K reported" in raw_value:
             problems.append(f"footer field {field_name} keeps the hardcoded 'K reported' placeholder")
+    return problems
+
+
+def _lock_field_problems(fields: dict[str, str], expected_values: dict, short: bool) -> list[str]:
+    """Check lock hash, spec version, lock label, tier and amendments; return the problems."""
+    problems = []
     field_value = lambda name: fields.get(name, "")  # noqa: E731
     if field_value("lock hash"):
         hex_tokens = re.findall(r"[0-9a-f]{8,64}", field_value("lock hash").lower())
@@ -324,6 +341,13 @@ def check(workdir: Workdir, report_text: str, short: bool = False) -> list[str]:
         if len(amendment_counts) < 2 or amendment_counts[0] != expected_values["amendments"] or amendment_counts[1] != expected_values["post_data_amendments"]:
             problems.append(f"footer amendments wrong (expected {expected_values['amendments']} total, "
                             f"{expected_values['post_data_amendments']} post-data)")
+    return problems
+
+
+def _record_field_problems(fields: dict[str, str], expected_values: dict, short: bool) -> list[str]:
+    """Check variants, hook faults, chain status, deviations, pins and short-mode sources; return the problems."""
+    problems = []
+    field_value = lambda name: fields.get(name, "")  # noqa: E731
     if field_value("variants"):
         variant_counts = re.findall(r"\d+", field_value("variants"))
         if not variant_counts or int(variant_counts[0]) != expected_values["n_tried"]:
@@ -359,6 +383,12 @@ def check(workdir: Workdir, report_text: str, short: bool = False) -> list[str]:
         named_aliases = sorted(a for a in expected_values["aliases"] if re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", field_value("sources")))
         if named_aliases != expected_values["aliases"]:
             problems.append(f"footer sources wrong (expected {', '.join(expected_values['aliases'])})")
+    return problems
+
+
+def _review_field_problems(workdir: Workdir, fields: dict[str, str]) -> list[str]:
+    """Check the review field names recorded goldfish calls or self re-reads; return the problems."""
+    problems = []
     # Review names every recorded round's request id (§5.0 Recording): a
     # stale skeleton that names one id — or just the word "round" — must
     # not verify once more calls exist.
@@ -389,6 +419,13 @@ def check(workdir: Workdir, report_text: str, short: bool = False) -> list[str]:
         if has_self_reviews and "self" not in (fields.get("review", "") or "").lower():
             problems.append("footer review omits recorded self re-reads "
                             "(reviews/self/): say who reviewed (§5.0)")
+    return problems
+
+
+def _phase8_field_problems(fields: dict[str, str], expected_values: dict) -> list[str]:
+    """Check data, kernel, reproduce and correction evals against recorded evidence; return the problems."""
+    problems = []
+    field_value = lambda name: fields.get(name, "")  # noqa: E731
     # Phase-8 recomputes: data names every profiled alias + snapshot hash;
     # kernel names a replay env hash; reproduce names the locked variant and
     # `dda verify`; correction evals names the matched count.
