@@ -23,6 +23,7 @@ ORDER = ["G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9"]
 
 
 def _run_gate(workdir: Workdir, gate: str, report: str | None = None) -> tuple[bool, str, dict]:
+    """Runs one named gate's own check and returns its (passed, reason, info)."""
     from . import gates5, gates6, gates7, gates8, ledger
     gate_func = {
         "G0": gates5.gate_g0,
