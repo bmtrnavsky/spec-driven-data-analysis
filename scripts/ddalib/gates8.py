@@ -115,7 +115,7 @@ def tier_triggers(workdir: Workdir, lock_components) -> tuple[str, list[str]]:
 
 
 def _tier_confirmation(workdir: Workdir, tier: str, kinds: tuple[str, ...] | None = None):
-    """Human tier confirmation via the one requirements table (M1)."""
+    """Human tier confirmation via the one requirements table."""
     from . import requirements as _requirements
     tier_approved, notes, info = _requirements.require(workdir, "G2", kinds=kinds)
     if tier_approved:

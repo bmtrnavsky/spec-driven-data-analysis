@@ -168,9 +168,10 @@ def gate_g8(workdir: Workdir, report: str | None = None) -> tuple[bool, str, dic
         return False, "G8 fail: footer does not verify: " + "; ".join(footer_problems[:6]) + scope_note, {}
     tier = (spec_lock_record.get("tier") or "EXPLORE").upper()
     if tier == "PUBLISH":
-        # M1/M3: PUBLISH needs a verified human SIGNOFF for the release
-        # digest (report bytes incl. footer + lock hash + verify.md hash +
-        # gate-verdict digest) — never a config approval for a different
+        # PUBLISH needs a verified human SIGNOFF for the release digest
+        # (report bytes incl. footer + lock hash + verify.md hash +
+        # gate-verdict digest), checked through the one requirements table
+        # and the single evaluator — never a config approval for a different
         # artifact. The evaluator additionally forces G8 to fail whenever
         # any earlier gate fails.
         from . import requirements as _requirements

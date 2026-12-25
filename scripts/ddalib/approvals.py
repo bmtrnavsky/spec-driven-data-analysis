@@ -134,7 +134,7 @@ def current_artifact(workdir: Workdir, kind: str) -> str | None:
     return None
 
 
-# ---------- typed digests: computed only by dda (M1) ----------
+# ---------- typed digests: computed only by dda ----------
 
 def _review_history_digest(workdir: Workdir) -> str:
     """Digest of the teardown-stage review history (goldfish calls + self re-reads).

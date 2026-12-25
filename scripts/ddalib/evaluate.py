@@ -1,4 +1,4 @@
-"""Single gate evaluator (M3): runs G0-G9 in order over one snapshot.
+"""Single gate evaluator: runs G0-G9 in order over one snapshot.
 
 A gate passes only if all earlier APPLICABLE gates pass: once an
 applicable gate fails, every later verdict is forced to fail and names the

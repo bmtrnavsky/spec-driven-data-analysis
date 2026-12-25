@@ -204,7 +204,7 @@ def cmd_verify_chain(args) -> int:
 
 
 def cmd_gate(args) -> int:
-    # M3: every gate runs through the single evaluator — a gate passes
+    # Every gate runs through the single evaluator — a gate passes
     # only if all earlier gates pass, and wayfinder lines are written from
     # the evaluator's verdicts (G0 through the requested gate).
     from . import evaluate as _evaluate

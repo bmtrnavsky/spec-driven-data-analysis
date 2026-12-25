@@ -1,4 +1,4 @@
-"""One requirements table (M1): (gate, tier) -> [(kind, digest_fn)].
+"""One requirements table: (gate, tier) -> [(kind, digest_fn)].
 
 Gates call `require(wd, gate)` and nothing else — no gate may call
 `verify_approval` or `config_status` directly. There is one human state,
@@ -67,7 +67,7 @@ _TABLE[("G4", "PUBLISH")] = [(("plan", "config"), _always)]
 _TABLE[("G8", "PUBLISH")] = [(("signoff",), _always)]
 
 
-# ---------- gate applicability (M3) ----------
+# ---------- gate applicability: which gates the G0-G9 cascade runs at each tier ----------
 #
 # Which gates the G0-G9 cascade runs at each tier. A gate not listed for
 # the workdir's tier is vacuously pass in the cascade — tier-awareness

@@ -1413,7 +1413,7 @@ def gate_g4(workdir: Workdir) -> tuple[bool, str, dict]:
         notes.append("workdir hopping: " + ", ".join(sorted({f['session'] for f in exposure_findings['session_history'] + exposure_findings['rebind']
                                                              if f.get('session')})))
     # Config approval (§4.5): a recorded config yes for the exact config
-    # hash, checked through the one requirements table (M1). There is one
+    # hash, checked through the one requirements table. There is one
     # human state — RECORDED — and it passes at every tier.
     from . import approvals as _approvals
     from . import requirements as _requirements
@@ -1432,7 +1432,7 @@ def gate_g4(workdir: Workdir) -> tuple[bool, str, dict]:
     else:
         notes.append(f"config approval unknown: {config_approval_status.get('detail')}")
         approval_state = state_enum.MISSING.value
-    # The pass/fail itself comes from the requirements table (M1); the
+    # The pass/fail itself comes from the requirements table; the
     # branches below only add the human-readable disclosure notes.
     passed = requirements_met
     if tier == "EXPLORE" and approval_state == state_enum.MISSING.value:

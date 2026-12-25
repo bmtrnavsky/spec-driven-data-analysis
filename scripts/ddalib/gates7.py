@@ -250,9 +250,10 @@ def gate_g3(workdir: Workdir) -> tuple[bool, str, dict]:
                 else:
                     notes.append("second goldfish: same model — correlated blind spots possible (§5.0)")
 
-    # Human spec approval at DECIDE+ (§3 row 3, §4.5): the one requirements
-    # table (M1). A recorded chat yes for the exact spec satisfies G3 at
-    # every tier, PUBLISH included; anything else fails everywhere.
+    # Human spec approval at DECIDE+ (§3 row 3, §4.5): checked through the
+    # one requirements table. A recorded chat yes for the exact spec
+    # satisfies G3 at every tier, PUBLISH included; anything else fails
+    # everywhere.
     if lock_components.tier in ("DECIDE", "PUBLISH"):
         from . import requirements as _requirements
         approval_holds, approval_notes, approval_info = _requirements.require(workdir, "G3")
