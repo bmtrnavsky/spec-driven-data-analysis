@@ -349,20 +349,27 @@ f"({len(successful_replays)} found, need 2): the specs-tried ledger is the bindi
                    "`dda run`, then re-run `dda verify` (§10.3)")
         return False, message, {"lineage_id": lineage_info["lineage_id"]}
     # Overlay binding: the replay overlay must equal the profile snapshot map.
-    from .layout import canonical_key
+    # Older builds wrote paths lowercased and a bare drive root as `c:`; accept
+    # that exact form too, never a general case-insensitive match (two Linux
+    # folders can differ only by case).
+    from .layout import canonical_key, legacy_canonical_key
     expected_overlay: dict[str, str] = {}
+    legacy_overlay: dict[str, str] = {}
     for alias in lock_components.aliases:
         alias_profile = (profile.get("aliases") or {}).get(alias) or {}
         if alias_profile.get("kind") == "snapshot":
             snapshot_dir = workdir.root / (alias_profile.get("snapshot_dir") or "")
             for live_path, file_record in (alias_profile.get("files") or {}).items():
-                expected_overlay[canonical_key(str(live_path))] = stage8._canon(
-                    workdir, str(snapshot_dir / (file_record.get("rel") or "")))
+                snapshot_path = str(snapshot_dir / (file_record.get("rel") or ""))
+                expected_overlay[canonical_key(str(live_path))] = stage8._canon(workdir, snapshot_path)
+                legacy_overlay[legacy_canonical_key(str(live_path))] = legacy_canonical_key(snapshot_path)
             for live_root, snapshot_root in (alias_profile.get("roots") or {}).items():
                 expected_overlay.setdefault(canonical_key(str(live_root)),
                                             stage8._canon(workdir, str(snapshot_root)))
+                legacy_overlay.setdefault(legacy_canonical_key(str(live_root)),
+                                          legacy_canonical_key(str(snapshot_root)))
     for replay_entry in successful_replays:
-        if (replay_entry.get("snapshot_overlay") or {}) != expected_overlay:
+        if (replay_entry.get("snapshot_overlay") or {}) not in (expected_overlay, legacy_overlay):
             message = ("a replay ran against a different snapshot map than the profile records "
                        "(overlay mismatch): re-run `dda verify` against the current profile")
             return False, message, {}

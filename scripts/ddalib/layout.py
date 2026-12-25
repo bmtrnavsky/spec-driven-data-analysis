@@ -10,7 +10,8 @@ from pathlib import Path
 from . import yamlsub
 
 __all__ = [
-    "DdaError", "Workdir", "dda_home", "workdir_id", "workdir_matches", "canonical_key", "load_config",
+    "DdaError", "Workdir", "dda_home", "workdir_id", "workdir_matches", "canonical_key",
+    "legacy_canonical_key", "load_config",
     "LAYOUT_DIRS", "TEMPLATES_DIR", "ALIAS_RE", "TIERS", "RUNGS",
 ]
 
@@ -74,9 +75,23 @@ def legacy_canonical_path(path) -> str:
     return os.path.normcase(os.path.abspath(str(path))).replace("\\", "/")
 
 
+_BARE_DRIVE_RE = re.compile(r"^[a-z]:$", re.IGNORECASE)
+
+
 def canonical_key(path) -> str:
     """Overlay/snapshot match key: resolve links (case kept), then lowercase."""
-    return canonical_path(path).lower()
+    text = str(path)
+    if os.name == "nt" and _BARE_DRIVE_RE.match(text):
+        text += "/"  # legacy bare drive key (`c:`) means the drive root, not the cwd on C:
+    return canonical_path(text).lower()
+
+
+def legacy_canonical_key(path) -> str:
+    """Pre-case-preserving overlay/snapshot key: lowercase, no trailing slash.
+
+    The exact spelling older builds wrote into profiles and replay records.
+    """
+    return canonical_key(path).rstrip("/") or "/"
 
 
 def workdir_id(path) -> str:
