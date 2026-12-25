@@ -13,7 +13,7 @@ from __future__ import annotations
 from .layout import DdaError, Workdir
 
 # (gate, tier) -> list of (kinds-any-of, when)
-# `when(wd)` selects version-dependent requirements (G3 amendment vs spec).
+# `when(wd)` is `_always` or `lowered` (tier below a previously locked tier).
 _TABLE: dict[tuple[str, str], list[tuple[tuple[str, ...], object]]] = {}
 
 
