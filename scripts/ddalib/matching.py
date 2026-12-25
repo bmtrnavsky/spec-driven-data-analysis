@@ -109,7 +109,7 @@ def parent_dir(path: str) -> str | None:
 
 
 def _boundary_contains(haystack: str, needle: str) -> bool:
-    """`needle` occurs in `hay` not followed by a name character (so /data/raw ≠ /data/raw2)."""
+    """`needle` occurs in `haystack` not followed by a name character (so /data/raw ≠ /data/raw2)."""
     if not needle:
         return False
     start = 0
@@ -235,7 +235,7 @@ class ToolView:
         return canon(raw_path, self.cwd) if isinstance(raw_path, str) else None
 
     def _parent_named(self, parent_path: str) -> bool:
-        """Does this call name the parent directory `par` itself? (§6.1)
+        """Does this call name the parent directory `parent_path` itself? (§6.1)
 
         Naming a data root's parent exposes that root's entries, so it counts
         as touching the root. A path used only to SET the working directory
