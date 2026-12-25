@@ -781,7 +781,8 @@ def _record_digest(approval_record: dict) -> str | None:
 def _resolve_record(workdir: Workdir, kind: str, ref: str | None) -> tuple[dict | None, str | None, str | None]:
     """Find the approval record for `ref` among committed approval commits.
 
-    Returns (record, commit_sha, rel). `ref` may be a digest, a digest
+    Returns (record, commit_sha, added_relpath), where added_relpath is the
+    approval file's workdir-relative path. `ref` may be a digest, a digest
     prefix, a selector (correction case id, definition name), or a legacy
     v1 artifact token. Ref None means the current digest.
     """
@@ -961,7 +962,8 @@ def approved_payload(workdir: Workdir, kind: str, ref: str | None = None) -> tup
 def list_approvals(workdir: Workdir, kind: str) -> list[dict]:
     """Every committed approval commit of `kind`, oldest first.
 
-    Each entry: {record, commit, rel}. Used to enumerate bound cases and
+    Each entry: {record, commit, rel}, where rel is the approval file's
+    workdir-relative path. Used to enumerate bound cases and
     definitions from git history rather than the working dir.
     """
     check_kind_artifact(kind)
