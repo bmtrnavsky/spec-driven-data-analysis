@@ -185,7 +185,7 @@ def gate_g8(workdir: Workdir, report: str | None = None) -> tuple[bool, str, dic
     return True, "G8 pass: report(s) %s footer verifies%s" % (report_names, scope_note), {}
 
 
-# ---------- committed-file allowlist (M5) ----------
+# ---------- committed-file allowlist ----------
 #
 # G9 checks every committed file against an allowlist: work-product paths
 # must be agent-writable (the same default-deny table `evidenceguard`
@@ -235,7 +235,7 @@ def _g9_governance_patterns(workdir) -> tuple[set[str], list]:
 
 
 def _g9_allowlist_check(workdir) -> tuple[list[str], dict]:
-    """Check every committed file against the M5 allowlist.
+    """Check every committed file against the allowlist.
 
     Returns (problems, manifest) where manifest maps each committed
     control relpath to its sha256 (recorded on the G9 verdict).
@@ -290,7 +290,7 @@ def _g9_allowlist_check(workdir) -> tuple[list[str], dict]:
 
 def gate_g9(workdir: Workdir) -> tuple[bool, str, dict]:
     """Archive gate: everything committed, chains verify, no data/secrets in git,
-    every committed file on the allowlist (M5)."""
+    every committed file on the allowlist."""
     from .ledger import git_safety_scan, verify_all, _git
     import hashlib as _hashlib
     workdir.require_initialized()

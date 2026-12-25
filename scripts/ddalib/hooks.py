@@ -395,7 +395,7 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
     if plugin_hits:
         return block("dda evidenceguard: the dda plugin's hooks and scripts are read-only in a bound session.")
     if targets is not None:
-        # M5 default-deny: in a bound session only the explicit workdir
+        # Default-deny in a bound session: only the explicit workdir
         # allowlist is agent-writable. Reads never arrive with write
         # intent; `dda` subcommands pass through above.
         from .matching import workdir_rel, workdir_writable
@@ -418,7 +418,7 @@ def evidenceguard(ctx: Ctx) -> tuple[dict, int]:
                      "dda lock, runlog, the kernel, a human). The agent may write spec.md, wayfinder.md, "
                      "variants/<id> (until first run), answer.md, reviews/self/, notes/, kernel.yaml.")
     if targets is None:
-        # M5 default-deny, unparseable-target backstop: a write-intent call
+        # Default-deny unparseable-target backstop: a write-intent call
         # whose exact targets cannot be parsed may write anything it
         # mentions, so every mentioned under-workdir path must allowlist.
         from .matching import workdir_rel as _wrel, workdir_writable as _ww

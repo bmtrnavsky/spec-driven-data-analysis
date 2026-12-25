@@ -861,7 +861,7 @@ def human_only_violation(view: ToolView) -> str | None:
     return None
 
 
-# ---------- agent-writable workdir allowlist (M5 default-deny) ----------
+# ---------- agent-writable workdir allowlist (default-deny) ----------
 #
 # In a bound session only these workdir-relative paths are agent-writable.
 # Everything else under the workdir root is refused by `evidenceguard`
