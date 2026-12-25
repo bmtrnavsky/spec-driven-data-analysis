@@ -222,15 +222,27 @@ def exposure(workdir: Workdir, aliases: list[str], watermarks: dict | None) -> d
     seq only — never timestamps."""
     target_aliases = set(aliases)
     watermarks_map = watermarks or {}
-    exposure_findings = {"runs": [], "audit": [], "unbound": [], "other_workdirs": [],
-             "session_history": [], "rebind": []}
+    own_findings, mine_sessions, data_sessions = _own_log_exposure(workdir, target_aliases, watermarks_map)
+    registered_workdirs = _scan_workdirs()
+    other_workdir_findings = _shared_locator_exposure(workdir, target_aliases, registered_workdirs)
+    session_history_findings, data_carrying_sessions = _session_history_exposure(
+        workdir, mine_sessions, data_sessions, registered_workdirs)
+    rebind_findings = _rebind_exposure(workdir, data_carrying_sessions)
+    return {"runs": own_findings["runs"], "audit": own_findings["audit"], "unbound": own_findings["unbound"],
+            "other_workdirs": other_workdir_findings, "session_history": session_history_findings,
+            "rebind": rebind_findings}
+
+
+def _own_log_exposure(workdir: Workdir, target_aliases: set, watermarks_map: dict) -> tuple[dict, set, set]:
+    """Returns this workdir's runs/audit/unbound findings, the sessions seen here, and those with data reads here."""
+    own_findings = {"runs": [], "audit": [], "unbound": []}
     data_sessions: set = set()
     mine_sessions: set = set()
     for run_record in chain.read_records(runs_log(workdir)):
         if watermarks_map.get("runs") is not None and run_record.get("seq", 0) > watermarks_map["runs"]:
             break
         if run_record.get("type") == "done" and run_record.get("kind") == "data" and target_aliases & set(run_record.get("aliases") or []):
-            exposure_findings["runs"].append({"seq": run_record.get("seq"), "session": run_record.get("session"), "aliases": run_record.get("aliases")})
+            own_findings["runs"].append({"seq": run_record.get("seq"), "session": run_record.get("session"), "aliases": run_record.get("aliases")})
         if run_record.get("type") == "done" and run_record.get("session"):
             mine_sessions.add(run_record.get("session"))
             if run_record.get("kind") == "data":
@@ -239,21 +251,26 @@ def exposure(workdir: Workdir, aliases: list[str], watermarks: dict | None) -> d
         if watermarks_map.get("audit") is not None and audit_record.get("seq", 0) > watermarks_map["audit"]:
             break
         if audit_record.get("kind") in ("audit", "open", "data") and target_aliases & set(audit_record.get("aliases") or []):
-            exposure_findings["audit"].append({"seq": audit_record.get("seq"), "aliases": audit_record.get("aliases")})
+            own_findings["audit"].append({"seq": audit_record.get("seq"), "aliases": audit_record.get("aliases")})
     for unbound_record in chain.read_records(unbound_log()):
         if watermarks_map.get("unbound") is not None and unbound_record.get("seq", 0) <= watermarks_map["unbound"]:
             continue  # judged at the lock whose watermark G4 carries; only newer lines count
         matched_entries = [m for m in unbound_record.get("matches") or [] if m.get("alias") in target_aliases
                 and workdir_matches(workdir, m.get("workdir_id"), m.get("workdir"))]
         if matched_entries:
-            exposure_findings["unbound"].append({"seq": unbound_record.get("seq"), "session": unbound_record.get("session"), "tool": unbound_record.get("tool"),
-                                     "aliases": sorted({m["alias"] for m in matched_entries})})
+            own_findings["unbound"].append({"seq": unbound_record.get("seq"), "session": unbound_record.get("session"), "tool": unbound_record.get("tool"),
+                                "aliases": sorted({m["alias"] for m in matched_entries})})
     mine_sessions |= _release_line_sessions(workdir.root)  # ever bound here, even if since released
+    return own_findings, mine_sessions, data_sessions
+
+
+def _shared_locator_exposure(workdir: Workdir, target_aliases: set, registered_workdirs: dict) -> list:
+    """Returns the data reads logged by other workdirs that declare the same locators."""
+    other_workdir_findings: list = []
     # Workdir hopping: other workdirs declaring the same locators (§6.0).
     # Released workdirs stay in the scan (registry `released` section): a
     # finished analysis still counts as prior exposure for later workdirs,
     # otherwise a release launders the reads out of the active set.
-    registered_workdirs = _scan_workdirs()
     my_locators = {}
     try:
         workdir_config = load_config(workdir)
@@ -269,8 +286,15 @@ def exposure(workdir: Workdir, aliases: list[str], watermarks: dict | None) -> d
             continue
         for other_run_record in chain.read_records(Path(other_workdir_entry["path"]) / ".analysis" / "runs.log"):
             if other_run_record.get("type") == "done" and other_run_record.get("kind") == "data" and overlapping_aliases & set(other_run_record.get("aliases") or []):
-                exposure_findings["other_workdirs"].append({"workdir": other_workdir_entry["path"], "seq": other_run_record.get("seq"),
-                                                "session": other_run_record.get("session"), "aliases": other_run_record.get("aliases")})
+                other_workdir_findings.append({"workdir": other_workdir_entry["path"], "seq": other_run_record.get("seq"),
+                                   "session": other_run_record.get("session"), "aliases": other_run_record.get("aliases")})
+    return other_workdir_findings
+
+
+def _session_history_exposure(workdir: Workdir, mine_sessions: set, data_sessions: set,
+                              registered_workdirs: dict) -> tuple[list, set]:
+    """Returns the findings for sessions that hopped between workdirs, and every session that read data anywhere."""
+    session_history_findings: list = []
     # Rootless workdir hopping (§6.0): a session seen in this workdir's log that
     # also has data reads in ANY other workdir's log — even one declaring no
     # shared locator — hopped between workdirs. No upper time bound: a hop
@@ -303,7 +327,7 @@ def exposure(workdir: Workdir, aliases: list[str], watermarks: dict | None) -> d
     data_carrying_sessions = data_sessions | other_data_sessions
     for done_entry in other_done_records:
         if done_entry["session"] in mine_sessions and done_entry["session"] in data_carrying_sessions:
-            exposure_findings["session_history"].append(done_entry)
+            session_history_findings.append(done_entry)
     # Release-attributed sessions with no `done` line of their own: bound to
     # another workdir (named in its release line) and data-reads elsewhere.
     done_sessions = {f["session"] for f in other_done_records}
@@ -312,14 +336,20 @@ def exposure(workdir: Workdir, aliases: list[str], watermarks: dict | None) -> d
             for other_workdir_id, other_workdir_entry in registered_workdirs.items():
                 if not workdir_matches(workdir, other_workdir_id, other_workdir_entry.get("path") if isinstance(other_workdir_entry, dict) else None) \
                         and session_id in _release_line_sessions(other_workdir_entry["path"]):
-                    exposure_findings["session_history"].append({"workdir": other_workdir_entry["path"], "seq": None, "session": session_id,
-                                                      "kind": "release", "aliases": []})
+                    session_history_findings.append({"workdir": other_workdir_entry["path"], "seq": None, "session": session_id,
+                                          "kind": "release", "aliases": []})
                     break
+    return session_history_findings, data_carrying_sessions
+
+
+def _rebind_exposure(workdir: Workdir, data_carrying_sessions: set) -> list:
+    """Returns the ledger's rebind records for sessions that read data."""
+    rebind_findings: list = []
     for ledger_record in chain.read_records(ledger_path(workdir)):
         if ledger_record.get("type") == "rebind" and ledger_record.get("session") in data_carrying_sessions:
-            exposure_findings["rebind"].append({"seq": ledger_record.get("seq"), "session": ledger_record.get("session"),
-                                    "from": ledger_record.get("from"), "to": ledger_record.get("to")})
-    return exposure_findings
+            rebind_findings.append({"seq": ledger_record.get("seq"), "session": ledger_record.get("session"),
+                        "from": ledger_record.get("from"), "to": ledger_record.get("to")})
+    return rebind_findings
 
 
 def label_for(found: dict, prior_exposure: str) -> str:
