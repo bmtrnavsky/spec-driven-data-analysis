@@ -578,16 +578,14 @@ def match_evals(wd: Workdir) -> list[dict]:
     except DdaError:
         yes_tags = set()
     base = wd.root / "evals" / "corrections"
-    # N1: no early return when the working dir is missing. Bound cases are
-    # enumerated from committed correction approvals (git history) above, so
+    # No early return when the working dir is missing: bound cases are
+    # enumerated from committed correction approvals (git history) below, so
     # `rm -rf evals/corrections` cannot drop them — binding survives the
-    # deletion of the working copy by construction (M1.2). Only the
-    # unapproved-draft scan below depends on the working dir.
-    # M1: bound cases are enumerated from committed correction approvals
-    # (git history), never from the working-dir scan — an edited working
-    # copy is an unapproved draft while the approved copy still binds. The
-    # triggers, deterministic check, and case hash all come from the
-    # embedded payload read from git.
+    # deletion of the working copy by construction (only the unapproved-draft
+    # scan depends on the working dir). Bound cases are never taken from the
+    # working-dir scan: an edited working copy is an unapproved draft while
+    # the approved copy still binds. The triggers, deterministic check, and
+    # case hash all come from the embedded payload read from git.
     matched = []
     for entry in _approvals.list_approvals(wd, "correction"):
         approval_record = entry["record"]
