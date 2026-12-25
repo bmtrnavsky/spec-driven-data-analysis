@@ -17,15 +17,6 @@ from .layout import DdaError, Workdir
 _TABLE: dict[tuple[str, str], list[tuple[tuple[str, ...], object]]] = {}
 
 
-def _version(workdir: Workdir) -> int:
-    from . import ledger as _ledger
-    try:
-        ledger_lock_record = _ledger.last_lock_record(workdir)
-        return int((ledger_lock_record or {}).get("version") or 0)
-    except (DdaError, OSError, ValueError, TypeError):
-        return 0
-
-
 def lowered(workdir: Workdir) -> bool:
     """True when the current tier sits below a previously locked tier."""
     from . import chain as _chain
