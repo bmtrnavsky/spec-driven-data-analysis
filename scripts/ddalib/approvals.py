@@ -773,13 +773,6 @@ def _only_added_file(workdir: Workdir, sha: str, prefix: str | None = None) -> s
 
 # ---------- dda approved ----------
 
-def _adding_commits(workdir: Workdir, relpath: str) -> list[str]:
-    log_proc = _git(workdir, "log", "--diff-filter=A", "--format=%H", "--", relpath)
-    if log_proc.returncode != 0:
-        return []
-    return [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()]
-
-
 def _record_digest(approval_record: dict) -> str | None:
     digest = approval_record.get("digest") or approval_record.get("artifact")
     return digest if isinstance(digest, str) and digest else None
