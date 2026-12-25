@@ -89,9 +89,9 @@ def legacy_workdir_id(path) -> str:
 
 
 def workdir_matches(workdir, recorded_workdir_id=None, path=None, record: dict | None = None) -> bool:
-    """Does a stored record identify `wd`? An old-format workdir_id is accepted
-    when the recorded path resolves to the same folder as wd.root. A current-format
-    id for another folder stays different even if a link now points at wd."""
+    """Does a stored record identify `workdir`? An old-format workdir_id is accepted
+    when the recorded path resolves to the same folder as workdir.root. A current-format
+    id for another folder stays different even if a link now points at workdir."""
     if record is not None:
         if recorded_workdir_id is None:
             recorded_workdir_id = record.get("workdir_id")
