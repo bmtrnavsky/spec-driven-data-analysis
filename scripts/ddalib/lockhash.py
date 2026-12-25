@@ -217,7 +217,7 @@ def resolve_pin(workdir: Workdir, pin_text: str) -> Definition:
     return definition
 
 
-# ---- structured declarations (M4): fixed-choice audience/destination/topics ----
+# ---- structured declarations: fixed-choice audience/destination/topics ----
 #
 # Free-text audience/destination/topics let the agent phrase its way under
 # the tier floor ("internal-ish memo"). These sections are fixed choices:
@@ -447,7 +447,7 @@ def compute(workdir: Workdir, spec_text: str | None = None, allow_proposals: boo
     tier = _single(sections.get("Tier", ""), TIERS, "tier", case_insensitive=False)
     rung = _single(sections.get("Rung", ""), RUNGS, "rung", case_insensitive=True)
 
-    # M4: structured declarations are fixed choices; a non-empty section
+    # Structured declarations are fixed choices; a non-empty section
     # that names no valid choice fails here (before any gate), as do bad
     # pattern-tag answers. Floors come from the human-owned config only.
     audience = declared_audience(sections)

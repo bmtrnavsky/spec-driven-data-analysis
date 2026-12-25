@@ -31,7 +31,7 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 def parse_triggers(raw: str) -> list[str]:
     """Split comma/semicolon-separated trigger keys, lowercased, deduped.
 
-    M4: trigger keys are typed — `alias:<name>`, `def:<name>`, or
+    Trigger keys are typed — `alias:<name>`, `def:<name>`, or
     `tag:<tag>`. Untyped keys are rejected at the CLI so a typo cannot
     silently unbind a case; the matcher still normalizes legacy untyped
     keys found in old approved payloads (alias, then definition, then
@@ -199,7 +199,7 @@ def do_run(workdir: Workdir) -> dict:
 
 
 def declared_tag_answers(workdir: Workdir) -> dict[str, bool]:
-    """Pattern-tag answers from `## Pattern tags` (M4: every tag yes/no).
+    """Pattern-tag answers from `## Pattern tags`: every pattern tag is answered yes/no.
 
     Returns {tag: answered-yes}. A missing section answers nothing; a
     malformed section raises DdaError from the parser.

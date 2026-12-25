@@ -201,7 +201,7 @@ def load_config(workdir: Workdir) -> dict:
                                "domain", "min_tier"}
         if unknown_keys:
             errors.append(f"data_roots.{alias}: unknown keys {sorted(unknown_keys)}")
-        # M4: human-owned per-source floor. `domain` documents the data
+        # Human-owned per-source floor. `domain` documents the data
         # domain; `min_tier` is the tier floor the agent cannot go under
         # (G2 takes the max over floors and triggers; nothing in the spec
         # text can lower it). Changing a floor re-locks (config hash).

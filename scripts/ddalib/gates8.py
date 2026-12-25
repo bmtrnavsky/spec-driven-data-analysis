@@ -58,7 +58,7 @@ def _sections(workdir: Workdir) -> dict:
 def tier_triggers(workdir: Workdir, lock_components) -> tuple[str, list[str]]:
     """Minimum tier from §2.2 triggers. Returns (min_tier, [reasons]).
 
-    M4: the floor is the max over (a) structured declarations
+    The floor is the max over (a) structured declarations
     (audience/destination/topics — fixed choices), (b) per-source floors
     from the human-owned config (min_tier, pii-implied DECIDE), and
     (c) the legacy free-text keyword scan, which may only RAISE the tier:
@@ -70,7 +70,7 @@ def tier_triggers(workdir: Workdir, lock_components) -> tuple[str, list[str]]:
     decision = (sections.get("Decision it informs", "") or sections.get("Decision", ""))
     if decision and not DECISION_NONE_RE.match(decision.strip()):
         triggered_floors.append(("DECIDE", "G0 names a decision (§2.2: a decision at stake is at least DECIDE)"))
-    # Structured declarations (M4, fixed choices from the locked spec).
+    # Structured declarations: fixed choices from the locked spec.
     audience = getattr(lock_components, "audience", None)
     destination = getattr(lock_components, "destination", None)
     topics = getattr(lock_components, "topics", None)
@@ -80,7 +80,7 @@ def tier_triggers(workdir: Workdir, lock_components) -> tuple[str, list[str]]:
         triggered_floors.append(("PUBLISH", f"destination is {destination} (§2.2: a publish channel is the destination)"))
     if topics in ("money", "health", "trading", "pii"):
         triggered_floors.append(("DECIDE", f"topic is {topics} (§2.2)"))
-    # Per-source floors from the human-owned config (M4): the agent cannot
+    # Per-source floors from the human-owned config: the agent cannot
     # lower these — they do not depend on spec text at all.
     try:
         source_floors = lockhash.source_floors(load_config(workdir))

@@ -50,7 +50,7 @@ _FORMULA_RE = re.compile(
     r"|\b(?:sum|mean|avg|average|median|count|ratio|rate|cohort)\s*\(",
     re.IGNORECASE,
 )
-# A Metrics line is pins-only (M4): an optional list marker, an optional
+# A Metrics line is pins-only: an optional list marker, an optional
 # `` `alias` `` reference with an optional separator, exactly one pin, and
 # an optional trailing separator plus formula-free prose. Anything else —
 # a leading computation, two pins glued by an operator, prose before the
@@ -125,7 +125,7 @@ def gate_g1(workdir: Workdir) -> tuple[bool, str, dict]:
                 problems.append(f"G1 fail: inline formula in Metrics: {stripped[:60]}")
         if len(problems) >= 6:
             break
-    # Prose formulas outside Metrics are a WARNING, not a failure (M4):
+    # Prose formulas outside Metrics are a WARNING, not a failure:
     # the Metrics grammar above is the enforced pins-only rule; prose that
     # computes is flagged for the author but does not fail G1. SPEC §7
     # ("Specs cite pins only; inline formulas in a spec fail G1") is

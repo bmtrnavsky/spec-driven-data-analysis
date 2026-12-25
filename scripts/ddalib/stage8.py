@@ -467,7 +467,7 @@ def _eval_check(case_md: str) -> dict | None:
 
 def _typed_hits(triggers: list[str], aliases: set[str], defs: set[str],
                 yes_tags: set[str]) -> list[str]:
-    """Match typed trigger keys by set intersection (M4).
+    """Match typed trigger keys by set intersection.
 
     Each key is normalized to a typed triple: `alias:`/`def:`/`tag:`
     prefixes stay; a legacy untyped key normalizes to alias when it names
