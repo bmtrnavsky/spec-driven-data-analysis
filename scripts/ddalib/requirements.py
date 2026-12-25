@@ -26,14 +26,6 @@ def _version(workdir: Workdir) -> int:
         return 0
 
 
-def _v1(workdir: Workdir) -> bool:
-    return _version(workdir) <= 1
-
-
-def _v2plus(workdir: Workdir) -> bool:
-    return _version(workdir) > 1
-
-
 def lowered(workdir: Workdir) -> bool:
     """True when the current tier sits below a previously locked tier."""
     from . import chain as _chain
