@@ -21,6 +21,7 @@ SIDE_EFFECT = ("runlog", "driftnudge")
 
 
 def _implemented() -> dict[str, Any]:
+    """Maps every hook name in hooks.HOOKS to its bound-session runner."""
     from . import hooks
     return {
         hook_name: (
