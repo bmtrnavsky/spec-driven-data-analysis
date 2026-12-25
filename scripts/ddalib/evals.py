@@ -178,7 +178,7 @@ def do_run(workdir: Workdir) -> dict:
     """
     from . import stage8 as _stage8
     from . import ledger as _ledger
-    # N9: a deleted approval or correction file unbinds the case (matching
+    # A deleted approval or correction file unbinds the case (matching
     # returns no bound case) — but that must never read as a pass. Failing
     # closed here keeps the evals verdict consistent with verify-chain and
     # the gates (which fail through _preamble's chain check).
