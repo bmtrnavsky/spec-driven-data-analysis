@@ -1,6 +1,6 @@
 """One requirements table: (gate, tier) -> [(kind, digest_fn)].
 
-Gates call `require(wd, gate)` and nothing else — no gate may call
+Gates call `require(workdir, gate)` and nothing else — no gate may call
 `verify_approval` or `config_status` directly. There is one human state,
 RECORDED: your chat yes, recorded verbatim with who, when, and the exact
 digest, which satisfies every gate at every tier, PUBLISH included. Every
@@ -110,10 +110,10 @@ def _acceptable(state: str, tier: str) -> bool:
 def require(workdir: Workdir, gate: str, kinds: tuple[str, ...] | None = None) -> tuple[bool, list[str], dict]:
     """Check the requirements table for `gate` at the workdir's tier.
 
-    Returns (ok, notes, info). The ONLY entry point gates use for approvals.
-    `kinds` optionally limits evaluation to a subset of kinds (still from
-    this table) — used for the always-on tier-lowering check on paths that
-    need no tier confirmation.
+    Returns (ok, notes, info), or (False, failures, info) on failure. The ONLY
+    entry point gates use for approvals. `kinds` optionally limits evaluation
+    to a subset of kinds (still from this table) — used for the always-on
+    tier-lowering check on paths that need no tier confirmation.
     """
     from . import approvals as _approvals
     tier = tier_of(workdir)
