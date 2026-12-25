@@ -802,7 +802,7 @@ def existing_calls(wd: Workdir, stage: str) -> list[dict]:
                 continue
             if rec.get("format") == FORMAT_CALL and rec.get("stage") == stage:
                 out.append(rec)
-    # N2 backstop: review history is the lineage log, not the untracked
+    # Backstop: review history is the lineage log, not the untracked
     # working files. `.analysis/reviews/goldfish/*.json` is untracked, so
     # `git clean -fdx` / `git stash -u` / `git reset --hard` delete the call
     # files — but committed lineage `review` events and runs.log entries
