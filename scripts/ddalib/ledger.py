@@ -1260,7 +1260,7 @@ def gate_g6(workdir: Workdir) -> tuple[bool, str, dict]:
     spec_lock_record = lockstate.read_lock(workdir)
     if not spec_lock_record:
         return False, "G6 fail: no spec.lock (run `dda lock` first)", {}
-    state, detail, live_lock_record = lockstate.quick_status(workdir)
+    state, detail, _ = lockstate.quick_status(workdir)
     if state != "valid":
         return False, f"G6 fail: lock is not valid ({state}: {detail}); re-lock before Analyze", {
             "major": f"lock state is not valid ({state}: {detail}) — tampered or rolled-back "
