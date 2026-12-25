@@ -1026,7 +1026,7 @@ class Harness:
                             "amendment re-dues rounds 1,3 as 1@2/3@2; one passing call each",
                             "detected" if (r3a.returncode == 0 and r3b.returncode == 0) else "missed", "detected",
                             (r3b.stdout or r3b.stderr).strip()[:150],
-                            "post-data amendment re-dues teardown rounds (M2 lineage)")
+                            "post-data amendment re-dues teardown rounds")
                 # DECIDE needs the human spec approval.
                 g = self.dda("gate", "G3", str(wd), check=False)
                 self.record("g3.decide-no-approval-fails", "gates",

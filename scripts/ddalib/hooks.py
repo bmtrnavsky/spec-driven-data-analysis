@@ -338,10 +338,10 @@ def _git_op_verdict(code: str) -> tuple[str, str] | None:
                                  "to an older revision; evidence must only move forward (§3.2 case 8).")
         elif subcommand in _GIT_REWRITE_SUBS:
             return ("warn", f"dda evidenceguard: `git {subcommand}` rewrites history; recorded in lineage "
-                            "— bound evals stay bound through the approvals index (N7).")
+                            "— bound evals stay bound through the approvals index.")
         elif subcommand == "commit" and any(a == "--amend" for a in subcommand_args):
             return ("warn", "dda evidenceguard: `git commit --amend` rewrites the approval/lock commit; "
-                            "recorded in lineage — bound evals stay bound through the approvals index (N7).")
+                            "recorded in lineage — bound evals stay bound through the approvals index.")
     return None
 
 
