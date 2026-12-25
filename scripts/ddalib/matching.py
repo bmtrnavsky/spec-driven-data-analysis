@@ -125,28 +125,6 @@ def _boundary_contains(haystack: str, needle: str) -> bool:
         start = match_start + 1
 
 
-def _dir_token_contains(haystack: str, needle: str) -> bool:
-    """`needle` occurs in `hay` as a complete path token: at most one trailing
-    slash may follow, then a boundary. Longer paths merely passing through the
-    directory (parent/child) do not count — used for the parent-dir rule (§6.1)."""
-    if not needle:
-        return False
-    start = 0
-    while True:
-        match_start = haystack.find(needle, start)
-        if match_start < 0:
-            return False
-        if match_start > 0 and (haystack[match_start - 1].isalnum() or haystack[match_start - 1] in "_-."):
-            start = match_start + 1
-            continue
-        match_end = match_start + len(needle)
-        if match_end < len(haystack) and haystack[match_end] == "/":
-            match_end += 1
-        if match_end >= len(haystack) or not (haystack[match_end].isalnum() or haystack[match_end] in "_-."):
-            return True
-        start = match_start + 1
-
-
 def _path_variants(root: str) -> list[str]:
     normalized_root = norm_root(root)
     variants = [normalized_root]
