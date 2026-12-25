@@ -1008,7 +1008,7 @@ def do_approved(workdir: Workdir, kind: str, artifact: str | None = None) -> dic
         "method": verdict.get("method"),
         "reason": verdict["reason"],
     }
-    # N7: embed the canonical payload so a later history rewrite (`git
+    # Embed the canonical payload so a later history rewrite (`git
     # reset --hard`, rebase, filter-branch, update-ref) cannot drop the
     # binding — match_evals re-resolves index-known approvals from this
     # record even when the commit is no longer on the branch. Best effort:
@@ -1028,7 +1028,7 @@ def index_approvals(workdir: Workdir, kind: str) -> list[dict]:
 
     The index is an untracked chain that survives `git reset --hard` and
     rebases (unlike `git log` ancestry), so evals matching consults it to
-    keep history rewrites from unbinding cases (N7). Returns oldest first.
+    keep history rewrites from unbinding cases. Returns oldest first.
     """
     from . import ledger
     check_kind_artifact(kind)

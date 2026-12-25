@@ -616,7 +616,7 @@ def match_evals(wd: Workdir) -> list[dict]:
                         "approval_reason": verdict.get("reason", ""),
                         "case_hash": digest,
                         "check": _eval_check(payload)})
-    # N7: history-rewrite fallback. `git reset --hard`, rebases,
+    # History-rewrite fallback: `git reset --hard`, rebases,
     # filter-branch, and update-ref drop approval commits from branch
     # ancestry, so the git-history enumeration above goes blind — the case
     # would unbind and `evals run` would exit 0. approvals.index.jsonl is
