@@ -33,6 +33,7 @@ def _check(status: str, name: str, detail: str = "") -> dict:
 # ---------- runtime checks (§6.9) ----------
 
 def interpreter_checks() -> list[dict]:
+    """Returns health checks for the interpreter path, Python version, and ddalib imports."""
     checks = []
     interpreter_path = Path(sys.executable)
     if interpreter_path.is_file() and sys.version_info >= (3, 11):
@@ -52,6 +53,7 @@ def interpreter_checks() -> list[dict]:
 
 
 def hook_entry_checks() -> list[dict]:
+    """Returns health checks for the hook entry point: present, registered, and unbound dry-runs."""
     hook_entry_path = REPO_ROOT / "hooks" / "dda_hook.py"
     checks = []
     if hook_entry_path.is_file():
@@ -95,6 +97,7 @@ def hook_entry_checks() -> list[dict]:
 # ---------- workdir checks ----------
 
 def workdir_checks(workdir: Workdir) -> list[dict]:
+    """Returns health checks for the workdir: initialized, lock state, chains, heartbeats, registry, and dda home."""
     from . import chain, ledger, lockstate
     from .binding import read_registry
     checks = []
