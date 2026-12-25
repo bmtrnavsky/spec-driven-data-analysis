@@ -100,7 +100,7 @@ def render_case(title: str, triggers: list[str], what_happened: str = "",
     if check_sha256 and not check_file:
         raise DdaError("--check-sha256 needs --check-file (a check names a file plus its hash)")
     if check_file:
-        validated_check_path = check_path_rel(check_file)
+        check_path_rel(check_file)
         if not check_sha256 or not _SHA_RE.match(check_sha256.lower()):
             raise DdaError("--check-sha256 must be 64 lowercase hex digits")
     if not source:
