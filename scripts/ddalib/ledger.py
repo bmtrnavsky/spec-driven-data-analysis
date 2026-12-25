@@ -97,7 +97,7 @@ def verify_all(workdir: Workdir, merge: bool = True, include_global: bool = True
         problems += _chain.verify(chain_path)
         if not merge and _chain.pending_spills(chain_path):
             problems.append(f"{chain_path.name}: {len(_chain.pending_spills(chain_path))} unmerged spill file(s) (hook fault)")
-    # Committed checkpoints (M7, invariant I7″): a restored older prefix —
+    # Committed checkpoints (invariant I7″): a restored older prefix —
     # even together with its rolled-back heads mirror — still verifies
     # against that stale mirror, so git history is always consulted. The
     # scan itself is cached on the commit/reflog state; only the live-file
@@ -354,7 +354,7 @@ def in_git_repo(root: Path) -> bool:
     return shutil.which("git") is not None and _git(root, "rev-parse", "--show-toplevel", check=False).returncode == 0
 
 
-# ---------- chain checkpoints in git history (M7) ----------
+# ---------- chain checkpoints in git history ----------
 
 CHAIN_TRAILER = "Dda-Chain-Head"
 
@@ -367,7 +367,7 @@ def chain_head_trailers(workdir: Workdir) -> list[str]:
     Appended to every dda-made commit message (lock, amend, approve) so
     git history pins the chain lengths the workdir must still extend: any
     later restore of an older file prefix fails closed as "below committed
-    checkpoint" (N8). Best effort per chain — a chain with no mirror and no
+    checkpoint". Best effort per chain — a chain with no mirror and no
     readable file simply contributes no trailer. Trailers ride in the
     commit message, never the tree, so approval-commit purity is exact
     and no checkpoint file can trip the G9 extension/allowlist checks.
@@ -1132,9 +1132,11 @@ def do_lock(workdir: Workdir, amend: str | None = None) -> dict:
     commit_paths += [workdir.definitions / f"{p.split('@', 1)[0]}.md" for p in lock_components.pins]
     if blobs_dir(workdir).is_dir() and any(blobs_dir(workdir).iterdir()):
         commit_paths.append(blobs_dir(workdir))
+    # Pin chain lengths in the commit message so a later restore of an
+    # older prefix fails closed against git history.
     commit_sha = git_commit(workdir.root, commit_paths, f"dda lock v{version} {lock_components.lock_hash[:12]} ({label})"
                      + (f"\n\nAmendment: {amend}" if amend else ""),
-                     trailers=chain_head_trailers(workdir))  # M7: pin chain lengths in the commit message
+                     trailers=chain_head_trailers(workdir))
     spec_lock_record["commit"] = commit_sha
     spec_lock_record["exposure"] = exposure_findings
     spec_lock_record["merged_spills"] = merged

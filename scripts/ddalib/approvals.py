@@ -13,8 +13,8 @@ prove who typed it — that proof was given up by owner decision on
 amendment, signoff, definition, correction, config.
 
 The commit message carries machine-written
-`Dda-Chain-Head: <rel> <seq> <hash>` trailers (M7: git history pins chain
-lengths so an older-prefix restore fails closed).
+`Dda-Chain-Head: <rel> <seq> <hash>` trailers: git history pins chain
+lengths so an older-prefix restore fails closed.
 
 The digest is content-addressed and computed ONLY by dda
 (`canonical_payload`): a config digest, a normalized-spec digest, an
@@ -715,7 +715,9 @@ def do_approve(workdir: Workdir, kind: str, artifact: str | None = None,
     approvals_dir(workdir).mkdir(parents=True, exist_ok=True)
     record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     from . import ledger as _ledger
-    trailers = _ledger.chain_head_trailers(workdir)  # M7: pin chain lengths in the commit message
+    # Pin chain lengths in the commit message so a later restore of an
+    # older prefix fails closed against git history.
+    trailers = _ledger.chain_head_trailers(workdir)
     commit_message = message or f"dda record approval {kind} {short_digest}: chat yes from {who_name} at {when_said}"
     if trailers:
         commit_message = commit_message + "\n\n" + "\n".join(trailers)
@@ -726,8 +728,8 @@ def do_approve(workdir: Workdir, kind: str, artifact: str | None = None,
         commit_error = (commit_proc.stderr or commit_proc.stdout).strip()[-400:]
         raise DdaError(f"committing the approval failed ({commit_error})")
     commit_sha = _git(workdir, "rev-parse", "HEAD").stdout.strip()
-    # The commit must add exactly this one approval file (M7 checkpoints
-    # ride in the commit message, never the tree).
+    # The commit must add exactly this one approval file: chain checkpoints
+    # ride in the commit message, never the tree.
     if _only_added_file(workdir, commit_sha) != relpath:
         raise DdaError(f"approval commit {commit_sha[:12]} touches more than {relpath}; "
                        "an approval commit must add exactly one approval file (§4.5)")
@@ -740,7 +742,7 @@ def _only_added_file(workdir: Workdir, sha: str, prefix: str | None = None) -> s
     """The single approval file added by commit `sha`, WORKDIR-relative, else None.
 
     Exact: the commit must add exactly one file and touch nothing else
-    (M7 checkpoints ride in the commit message as Dda-Chain-Head
+    (chain checkpoints ride in the commit message as Dda-Chain-Head
     trailers, never the tree) — anything else disqualifies the commit.
     Git reports repo-root-relative paths; the workdir's repo prefix is
     stripped (pass `prefix` to reuse one `_repo_prefix` lookup across a

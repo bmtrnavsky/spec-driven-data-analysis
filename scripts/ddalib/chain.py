@@ -377,10 +377,10 @@ def _append_locked(path: Path, record: dict) -> dict:
         heads, mirror_seq = None, 0
     if not data:
         # Missing or empty file: a fresh chain starts only from genesis.
-        # A non-empty mirror means evidence was deleted (N6: `git clean
+        # A non-empty mirror means evidence was deleted (`git clean
         # -fdx` / `git stash -u` remove the file but not the mirror);
         # a committed checkpoint recording this chain means the file was
-        # deleted and the mirror rolled back or redirected (N8/M7).
+        # deleted and the mirror rolled back or redirected.
         if mirror_seq > 0:
             raise DdaError(
                 f"{path}: file is missing or empty but the heads mirror records "
