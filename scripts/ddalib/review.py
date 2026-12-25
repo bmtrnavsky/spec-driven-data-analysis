@@ -921,7 +921,7 @@ def do_review_run(workdir: Workdir, stage: str, round_: str | None = None,
                        f"{(manifest.get('spec_hash') or '')[:12]} but the spec is now "
                        f"{lock_components.spec_hash[:12]}; re-run `dda packet {stage}` before review")
     model = model or (reviewer_config["models"][0] if reviewer_config["models"] else DEFAULT_MODEL)
-    # Lineage-wide re-run cap (M2): at most one re-run per round across ALL
+    # Lineage-wide re-run cap: at most one re-run per round across ALL
     # spec versions in the lineage — an amendment never resets it.
     prior_calls = existing_calls(workdir, stage)
     for round_id in rounds:

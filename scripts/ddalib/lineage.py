@@ -1,4 +1,4 @@
-"""Lineage (M2): one total order across lock epochs (SPEC §3.1/§10.3).
+"""Lineage: one total order across lock epochs (SPEC §3.1/§10.3).
 
 Every lineage event — lock, amendment, profile, run, review, degrade,
 verify — stages to a single chain (``.analysis/lineage.jsonl``) through

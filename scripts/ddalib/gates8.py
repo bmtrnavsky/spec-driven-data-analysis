@@ -271,7 +271,7 @@ def _goldfish_gate(workdir: Workdir, lock_components, spec_hash: str) -> tuple[b
     except DdaError as exc:
         return False, f"bad tier/rung for post-result rounds: {exc}", {}
     notes = [f"tier {lock_components.tier}, rung {lock_components.rung}, rounds {','.join(rounds)}"]
-    # Lineage-wide (M2): every epoch counts toward the cap and the pass.
+    # Lineage-wide: every epoch counts toward the cap and the pass.
     calls = review.existing_calls(workdir, stage)
     if not need_goldfish:
         self_rereads_passed, self_gate_message, _ = _self_gate(workdir, stage, rounds)
@@ -334,7 +334,7 @@ def gate_g7(workdir: Workdir) -> tuple[bool, str, dict]:
         message = ("verify evidence names replays with no matching successful run entries "
 f"({len(successful_replays)} found, need 2): the specs-tried ledger is the binding record (§4.5)")
         return False, message, {}
-    # Profile-before-results (§10.3), lineage-ordered (M2): the snapshot must
+    # Profile-before-results (§10.3), lineage-ordered: the snapshot must
     # predate analysis. Sticky: once any non-replay data run precedes the
     # profile the verify replays against, the lineage carries the
     # profile-after-results label — a later amendment and re-profile cannot

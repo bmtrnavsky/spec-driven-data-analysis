@@ -41,7 +41,7 @@ def goldfish_calls_gate(workdir: Workdir, stage: str,
                         ) -> tuple[list[str], list[str]]:
     """Shared goldfish binding checks for a review stage (§5.0 Recording).
 
-    Lineage-wide (M2): `calls` spans every spec version in the lineage, the
+    Lineage-wide: `calls` spans every spec version in the lineage, the
     at-most-once re-run cap counts across epochs (an amendment never resets
     it), and each packet must bind the calling record's own spec. Every
     call must match a runs.log entry (no forged records), end on a pass,
@@ -193,7 +193,7 @@ def gate_g3(workdir: Workdir) -> tuple[bool, str, dict]:
     from . import lineage as _lineage
     try:
         # Epoch rounds: a post-data amendment at DECIDE+ re-dues rounds 1
-        # and 3 as new rounds 1@N / 3@N (M2).
+        # and 3 as new rounds 1@N / 3@N.
         rounds, need_goldfish = _lineage.due_teardown_rounds(workdir, lock_components)
     except DdaError as exc:
         return False, f"G3 fail: {exc}", {}
@@ -204,7 +204,7 @@ def gate_g3(workdir: Workdir) -> tuple[bool, str, dict]:
     # this gate, and evidence a read mutates is evidence it can contradict.
     # `dda gate G3` records the deviation (cli.cmd_gate).
     used_self_read_fallback = False
-    # Lineage-wide (M2): every epoch counts toward the cap and the pass.
+    # Lineage-wide: every epoch counts toward the cap and the pass.
     calls = existing_calls(workdir, STAGE)
     has_goldfish_history = bool(calls)
     calls_by_round: dict[str, list[dict]] = {}

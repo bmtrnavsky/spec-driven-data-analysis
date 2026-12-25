@@ -962,9 +962,10 @@ class Harness:
                 # allowance (one re-run per failed round). Every call is
                 # recorded; G3 needs the earlier objections answered. The
                 # fail comes first: a passing run first would spend the
-                # lineage-wide re-run cap (M2 goldfish-shopping guard), so
-                # the empty-tools assertions below read the passing re-run
-                # record instead of an initial passing run.
+                # lineage-wide re-run cap (an amendment never resets it;
+                # goldfish-shopping guard), so the empty-tools assertions
+                # below read the passing re-run record instead of an initial
+                # passing run.
                 decide2 = decide.replace("v2 raises conversion.",
                                          "v2 raises conversion by shortening checkout.")
                 spec.write_text(decide2, encoding="utf-8", newline="")
@@ -1016,8 +1017,8 @@ class Harness:
                             "prevented" if (tools_empty and brief_ok) else "missed", "prevented",
                             (r2a.stdout or r2a.stderr).strip()[:150],
                             "one-shot call: tools empty, no memory/context (§5.0 Call)")
-                # Epoch re-due (M2): the amendment re-due rounds 1 and 3 as
-                # 1@2/3@2, and G3 gates those — plain-round passes do not
+                # Epoch re-due: a post-data amendment re-dues rounds 1 and 3
+                # as 1@2/3@2, and G3 gates those — plain-round passes do not
                 # satisfy it. One passing call per epoch round.
                 r3a = self.dda("review", "run", "teardown", "--round", "1@2", str(wd), check=False)
                 r3b = self.dda("review", "run", "teardown", "--round", "3@2", str(wd), check=False)

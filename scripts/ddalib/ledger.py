@@ -219,7 +219,7 @@ def exposure(workdir: Workdir, aliases: list[str], watermarks: dict | None) -> d
     log skips lines the lock already judged (only newer lines count); the
     other-workdirs, session-history and rebind scans have no upper bound,
     because a hop after the lock is the laundering case. Ordering is chain
-    seq only — never timestamps (M2)."""
+    seq only — never timestamps."""
     target_aliases = set(aliases)
     watermarks_map = watermarks or {}
     exposure_findings = {"runs": [], "audit": [], "unbound": [], "other_workdirs": [],
@@ -750,7 +750,7 @@ def _git_safety_evidence(workdir: Workdir, spec_lock_record: dict | None) -> set
     # Stage 5/7 evidence: dda's own committed records (like runs.log and
     # specs-tried.jsonl above), so G9 stays satisfiable once a profile or
     # verify run exists. Still content-scanned for secrets like the rest.
-    # The lineage chain (M2) is the same kind of record: its .jsonl suffix
+    # The lineage chain is the same kind of record: its .jsonl suffix
     # would otherwise trip the data-format check.
     from .lineage import lineage_log
     add(lineage_log(workdir))

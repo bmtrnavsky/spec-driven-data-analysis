@@ -30,7 +30,7 @@ def review_summary(workdir: Workdir) -> str:
     Self re-reads are files, not lineage events, so presence here is a
     content read (non-blank body counts) — no filesystem stat, no mtimes.
     Round names accept the ``@N`` epoch suffix re-due after a post-data
-    amendment (M2), matching the gate's own round matching.
+    amendment, matching the gate's own round matching.
     """
     from . import review as _review
     try:
