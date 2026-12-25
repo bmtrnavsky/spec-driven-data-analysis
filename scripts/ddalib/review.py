@@ -442,11 +442,6 @@ def packets_dir(workdir: Workdir) -> Path:
     return workdir.analysis / "packets"
 
 
-def _existing(workdir: Workdir, *rel: str) -> Path | None:
-    p = workdir.analysis.joinpath(*rel) if rel[0] != "." else workdir.root.joinpath(*rel[1:])
-    return p if p.is_file() else None
-
-
 def packet_files(workdir: Workdir, stage: str, lock_components: lockhash.LockComponents) -> list[tuple[str, bytes]]:
     """Fixed file set per SPEC §5.0. Never data files, derived/, or raw rows."""
     from . import footer as _footer
