@@ -52,6 +52,7 @@ def _environment(workdir: Workdir, lock_components) -> list[str]:
 
 
 def check_environment(workdir: Workdir, lock_components=None) -> list[str]:
+    """Returns the pre-run environment problems: hooks session, evidence chains, git repo, and PUBLISH reviewer key."""
     problems: list[str] = []
     session_id = os.environ.get("HERMES_SESSION_ID") or ""
     if not session_id:
