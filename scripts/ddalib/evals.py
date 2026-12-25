@@ -84,6 +84,7 @@ def check_path_rel(check_file: str) -> str:
 
 
 def next_case_id(workdir: Workdir) -> str:
+    """Returns the next unused correction case id, zero-padded to three digits."""
     corrections_dir = workdir.root / CORRECTIONS_DIR
     existing_ids = []
     if corrections_dir.is_dir():
@@ -97,6 +98,7 @@ def render_case(title: str, triggers: list[str], what_happened: str = "",
                 what_wrong: str = "", correct_behavior: str = "",
                 check_file: str | None = None, check_sha256: str | None = None,
                 review_question: str = "", source: str = "") -> str:
+    """Renders the correction case.md text for the given fields."""
     if check_sha256 and not check_file:
         raise DdaError("--check-sha256 needs --check-file (a check names a file plus its hash)")
     if check_file:
@@ -153,6 +155,7 @@ def do_new(workdir: Workdir, title: str, triggers_raw: str, what_happened: str =
 
 
 def require_lock(workdir: Workdir):
+    """Raises unless the lock is valid, then returns the computed lock components."""
     workdir.require_initialized()
     lock_state, lock_detail, _ = lockstate.quick_status(workdir)
     if lock_state != "valid":
