@@ -232,7 +232,7 @@ def _frozen_variant(ctx: Ctx, tail: str) -> bool:
     return any(r.get("variant") == variant_id and r.get("frozen_hash") for r in chain.read_records(ledger.specs_tried(ctx.wd)))
 
 
-# ---------- git-operation parsing (N10) ----------
+# ---------- git-operation parsing ----------
 
 # Destructive git operations: blocked in a bound session even when they name
 # no evidence path (the old hook only matched path text, so a bare
