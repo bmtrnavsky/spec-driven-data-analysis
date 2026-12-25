@@ -416,7 +416,7 @@ def config_hash(workdir: Workdir) -> str:
 
 
 def compute(workdir: Workdir, spec_text: str | None = None, allow_proposals: bool = False) -> LockComponents:
-    """Compute the lock hash for `spec_text` (default: current spec.md) in workdir `wd`.
+    """Compute the lock hash for `spec_text` (default: current spec.md) in `workdir`.
 
     `allow_proposals` resolves a pin from definitions/proposals/ as well as the
     registry. The pin text carries the hash, so the components (and the lock
