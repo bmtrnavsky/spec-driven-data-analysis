@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 
-from . import approvals, deviations, gates5, gates6, gates8, ledger, lockhash, review
+from . import approvals, gates5, gates6, gates8, ledger, lockhash, review
 from .layout import DdaError, Workdir, load_config, read_text_lf
 
 

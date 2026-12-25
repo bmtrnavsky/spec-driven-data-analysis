@@ -40,7 +40,6 @@ import hashlib
 import importlib.metadata
 import json
 import os
-import random
 import re
 import shutil
 import subprocess
@@ -51,7 +50,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import chain, ledger, lockstate
-from .layout import ALIAS_RE, DdaError, Workdir, canonical_path, dda_home, load_config, read_text_lf
+from .layout import ALIAS_RE, DdaError, Workdir, dda_home, load_config, read_text_lf
 from .matching import canon
 
 # Required baseline data stack, always installed and pinned (§10.1a).

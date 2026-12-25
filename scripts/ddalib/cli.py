@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, approvals, binding, chain, doctor, footer, kernel, ledger, lockhash, lockstate, review
-from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, dda_home, read_text_lf, read_text_raw
+from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, read_text_raw
 
 EXIT_NOT_IMPLEMENTED = 3
 # A gate failure that is MAJOR (§7.2): stop and ask the user. 3 and 4 are taken

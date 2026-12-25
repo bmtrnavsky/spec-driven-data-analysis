@@ -10,9 +10,7 @@ from . import lockhash
 from .layout import DdaError, Workdir
 from .review import (
     existing_calls,
-    normalize_stage,
     provider_available,
-    rounds_for,
     self_response_path,
     stub_call_allowed,
 )
