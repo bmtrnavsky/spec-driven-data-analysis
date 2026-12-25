@@ -22,16 +22,19 @@ LABELS = ("pre-data", "pre-data (prior exposure)", "post-data", "post-data (unbo
 
 
 def worst_label(*labels: str | None) -> str | None:
+    """Returns the worst known label among `labels`, or None."""
     known_labels = [label for label in labels if label in LABELS]
     return max(known_labels, key=LABELS.index) if known_labels else None
 
 
 def cache_path(workdir: Workdir) -> Path:
+    """Returns the path of the per-workdir lock-state cache file."""
     milestone_suffix = f"--{workdir.milestone}" if workdir.milestone else ""
     return dda_home() / "state" / f"{workdir.id}{milestone_suffix}.json"
 
 
 def read_lock(workdir: Workdir) -> dict | None:
+    """Reads and validates spec.lock, or returns None when it is missing."""
     try:
         raw_bytes = workdir.lock_path.read_bytes()
     except FileNotFoundError:
@@ -77,6 +80,7 @@ def tracked_files(workdir: Workdir, spec_lock_record: dict) -> dict[str, tuple[P
 
 
 def write_cache(workdir: Workdir, spec_lock_record: dict) -> None:
+    """Writes the lock-state cache with the current stat and hash of each locked file."""
     from .chain import _write_json_atomic
     cached_files = {}
     for file_key, (path, _expected_hash, hash_fn) in tracked_files(workdir, spec_lock_record).items():
@@ -87,8 +91,10 @@ def write_cache(workdir: Workdir, spec_lock_record: dict) -> None:
 
 
 def quick_status(workdir: Workdir) -> tuple[str, str, dict | None]:
-    """(state, detail, lock). state: none | valid | spec-changed | config-changed |
-    definitions-changed | tampered."""
+    """Returns (lock_state, lock_detail, spec_lock_record): lock_state is none |
+    valid | spec-changed | config-changed | definitions-changed | tampered,
+    lock_detail explains the state, and spec_lock_record is the parsed spec.lock
+    (or None)."""
     try:
         spec_lock_record = read_lock(workdir)
     except DdaError as exc:
