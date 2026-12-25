@@ -170,7 +170,7 @@ def refresh_registry(workdir: Workdir) -> None:
 
 
 def release(workdir: Workdir, cause: str = "release", reason: str | None = None) -> list[str]:
-    """Unbind every session bound to `wd`, drop it from the active registry,
+    """Unbind every session bound to `workdir`, drop it from the active registry,
     and ledger the release (spec §6.0).
 
     Without the ledger line a release launders later reads: the roots leave
