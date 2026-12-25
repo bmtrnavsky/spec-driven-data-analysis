@@ -1484,9 +1484,8 @@ def self_test() -> int:
                 return ("read", str(source))
 
     stub_pyarrow = StubPa()
-    pyarrow_wrapped_count = 0
-    pyarrow_wrapped_count += _wrap_first_arg(stub_pyarrow, ("parquet.read_table",), ctx, "pyarrow")
-    pyarrow_wrapped_count += _wrap_writer(stub_pyarrow, ("parquet.write_table",), ctx, "pyarrow")
+    _wrap_first_arg(stub_pyarrow, ("parquet.read_table",), ctx, "pyarrow")
+    _wrap_writer(stub_pyarrow, ("parquet.write_table",), ctx, "pyarrow")
     # The destination is the SECOND positional (table, where): a
     # first-arg-only check would miss it and let a raw write through.
     operation_allowed, _ = tried(lambda: stub_pyarrow.parquet.write_table("TABLE", raw_dir / "out.parquet"))

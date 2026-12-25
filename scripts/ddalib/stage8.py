@@ -566,7 +566,7 @@ def match_evals(wd: Workdir) -> list[dict]:
     build phase 9.
     """
     try:
-        spec_lock_record, lock_components = _require_lock(wd)
+        _, lock_components = _require_lock(wd)
     except DdaError:
         return []
     from . import approvals as _approvals
@@ -1058,7 +1058,7 @@ def do_verify(workdir: Workdir) -> dict:
         # Diff: full stdout + outputs/derived deltas, replay1 vs replay2.
         stdout_note, mismatches, agreement = _replay_differences(
             temp_dir, before, mid, after, global_tolerance, per_path_tolerances)
-        for replay_result, replay_label in ((replay_1, "r1"), (replay_2, "r2")):
+        for replay_result in (replay_1, replay_2):
             replays.append({"run_id": replay_result["run_id"], "seed": replay_result["seed"],
                             "returncode": replay_result["returncode"],
                             "overlay": bool(overlay),
@@ -1067,7 +1067,6 @@ def do_verify(workdir: Workdir) -> dict:
         matched = match_evals(workdir)
         check_results = run_eval_checks(workdir, matched)
         evals_passed = sum(1 for e in check_results if e["status"] in ("pass", "no-check"))
-        evals_failed = [e for e in check_results if e["status"] == "fail"]
         live_note, status = _verify_note_and_status(alias_verify_records, mismatches)
         verify_record = {"lock_hash": lock_components.lock_hash, "variant": variant_id, "body_hash": body_hash,
                "tolerance_text": (tol_text or "exact").strip() or "exact",

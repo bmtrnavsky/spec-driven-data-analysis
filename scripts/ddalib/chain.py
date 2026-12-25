@@ -271,7 +271,7 @@ def _write_json_atomic(path: Path, data) -> None:
         json.dump(data, temp_file, sort_keys=True)
         temp_file.flush()
         os.fsync(temp_file.fileno())
-    for attempt in range(50):
+    for _ in range(50):
         try:
             os.replace(temp_path, path)
             return

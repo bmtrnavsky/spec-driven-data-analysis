@@ -983,13 +983,6 @@ def git_safety_scan(workdir: Workdir) -> list[str]:
     material so secrets in `.txt` or extensionless files are caught too.
     """
     workdir.require_initialized()
-    spec_lock_record = None
-    try:
-        spec_lock_record = lockstate.read_lock(workdir)
-    except DdaError:
-        spec_lock_record = None
-    exempt_paths = _git_safety_evidence(workdir, spec_lock_record)
-    known_patterns = _git_safety_known(workdir)
     tracked = [t for t in _git(workdir.root, "ls-files", "-z").stdout.split("\0") if t]
     # `ls-files` paths are relative to `-C workdir.root` (the workdir), but
     # porcelain `status` paths are always repo-ROOT-relative and cover the
@@ -1448,7 +1441,7 @@ def gate_g4(workdir: Workdir) -> tuple[bool, str, dict]:
     from . import approvals as _approvals
     from . import requirements as _requirements
     current_config_hash = lockhash.config_hash(workdir)
-    requirements_met, requirement_notes, _info = _requirements.require(workdir, "G4")
+    requirements_met, _, _info = _requirements.require(workdir, "G4")
     config_approval_status = _approvals.config_status(workdir)
     approval_state = config_approval_status.get("state")
     state_enum = _approvals.ApprovalState

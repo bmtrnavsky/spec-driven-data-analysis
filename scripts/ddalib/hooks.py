@@ -776,7 +776,7 @@ def unbound_runlog(payload: dict) -> None:
         return  # `dda start` binds and never opens a data root
     view = ToolView(tool, raw_tool_input if isinstance(raw_tool_input, dict) else {"value": raw_tool_input}, payload.get("cwd"))
     matches, writes = [], []
-    has_write_intent, write_target_paths = write_targets(view)
+    has_write_intent, _ = write_targets(view)
     for workdir_id, workdir_entry in sorted(active_workdirs.items()):
         roots = resolve_roots(workdir_entry.get("roots") or {}, Path(workdir_entry["path"]))
         matched_aliases = referenced_aliases(view, roots) if tool not in FILE_WRITERS else set()

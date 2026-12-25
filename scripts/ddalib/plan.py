@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 
 from . import approvals, gates5, gates6, gates8, ledger, lockhash, review
-from .layout import DdaError, Workdir, load_config, read_text_lf
+from .layout import DdaError, Workdir, read_text_lf
 
 
 def digest(workdir: Workdir) -> str:
@@ -108,9 +108,8 @@ def summary(workdir: Workdir) -> str:
     config_hash_prefix = ""
     try:
         config_hash_prefix = lockhash.config_hash(workdir)[:12]
-        data_roots_csv = ", ".join(sorted((load_config(workdir).get("data_roots") or {})))
     except DdaError:
-        data_roots_csv = ""
+        pass
     tried_variants = []
     try:
         from . import chain as _chain
