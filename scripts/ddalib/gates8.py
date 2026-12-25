@@ -27,7 +27,7 @@ TOPIC_TRIGGER_RE = re.compile(r"\b(money|trad(?:e|ing)|health(?:care|y)?|medical
 
 
 def _preamble(workdir: Workdir) -> tuple[dict, object]:
-    """Lock valid + chains verify. Returns (lock, comp)."""
+    """Lock valid + chains verify. Returns (spec_lock_record, lock_components), or (None, error)."""
     workdir.require_initialized()
     lock_state, lock_detail, spec_lock_record = lockstate.quick_status(workdir)
     if lock_state != "valid":
