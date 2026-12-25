@@ -950,7 +950,7 @@ def do_review_run(workdir: Workdir, stage: str, round_: str | None = None,
         provider_request_id = ""
     else:
         user_message = _inline_packet(packet_dir, manifest)
-        response_text, raw_request_id, tokens_in, tout = _provider_call(reviewer_config, model, brief, user_message)
+        response_text, raw_request_id, tokens_in, tokens_out = _provider_call(reviewer_config, model, brief, user_message)
         provider_request_id = raw_request_id
     request_hash = _request_hash(model, brief, packet_dir, manifest)
     try:
