@@ -908,6 +908,154 @@ def _variant_script(workdir: Workdir, variant_id: str, script: str) -> tuple[Pat
     return script_path, read_text_lf(script_path)
 
 
+def _policy_snapshot(workdir: Workdir, spec_lock_record: dict, variant_id: str, script_path: Path, run_id: str,
+                     session: str, run_seed: int, lock_hash: str,
+                     overlay: dict | None) -> tuple[bytes, str, str, str | None]:
+    """Build the frozen policy: (policy bytes, policy hash, baseline dir, kernel.yaml text)."""
+    # DDA_BASELINE_DIR (the test/harness stub channel) is read HERE, in
+    # the parent, validated, and frozen into the policy. It is stripped
+    # from the child env below: user code must not be able to inject a
+    # stub directory that shadows the real data stack.
+    baseline_dir = _baseline_dir()
+    config = load_config(workdir)
+    roots: dict[str, list[str]] = {}
+    hosts: set[str] = set()
+    for alias in sorted(spec_lock_record["aliases"]):
+        alias_locator = (config.get("data_roots") or {}).get(alias) or {}
+        paths = []
+        for declared_path in alias_locator.get("paths") or []:
+            canonical_root = canon(declared_path, str(workdir.root))
+            if canonical_root:
+                paths.append(canonical_root)
+        roots[alias] = paths
+        hosts |= {str(h).lower() for h in alias_locator.get("hosts") or []}
+    kernel_config_path = workdir.analysis / "kernel.yaml"
+    try:
+        kernel_config_text = kernel_config_path.read_text(encoding="utf-8")
+    except OSError:
+        kernel_config_text = None
+    policy = {"aliases": sorted(spec_lock_record["aliases"]), "roots": roots, "hosts": sorted(hosts),
+              "snapshots": canon(str(workdir.root / "derived" / "snapshots")),
+              "analysis_dir": canon(str(workdir.analysis)),
+              "script": canon(str(script_path)),
+              "allowed_dirs": sorted(set([p for ps in roots.values() for p in ps if p]
+                                         + [canon(str(workdir.root / "derived")),
+                                            canon(str(workdir.root / "outputs"))])),
+              "lock_hash": lock_hash, "variant": variant_id, "run_id": run_id,
+              "session": session, "seed": run_seed, "kernel_yaml": kernel_config_text,
+              "baseline_dir": baseline_dir,
+              "overlay": {str(k): str(v) for k, v in (overlay or {}).items()}}
+    policy_bytes = json.dumps(policy, sort_keys=True).encode("utf-8")
+    policy_hash = hashlib.sha256(policy_bytes).hexdigest()
+    return policy_bytes, policy_hash, baseline_dir, kernel_config_text
+
+
+def _write_ipc_policy(policy_bytes: bytes) -> tuple[Path, Path, Path, Path]:
+    """Create the parent-owned IPC directory: (ipc dir, policy path, events path, status path)."""
+    ipc_dir = Path(tempfile.mkdtemp(prefix="dda-kernel-"))
+    policy_path = ipc_dir / "policy.json"
+    events_path = ipc_dir / "events.jsonl"
+    status_path = ipc_dir / "status.json"
+    policy_path.write_text(policy_bytes.decode("utf-8"), encoding="utf-8", newline="\n")
+    events_path.write_text("", encoding="utf-8")
+    return ipc_dir, policy_path, events_path, status_path
+
+
+def _child_env(policy_path: Path, events_path: Path, status_path: Path, workdir: Workdir, variant_id: str,
+               run_id: str, session: str, lock_hash: str, run_seed: int) -> dict[str, str]:
+    """Build the allowlisted environment the kernel child runs under."""
+    # Allowlist, never dict(os.environ): the only parent variables the code
+    # under review inherits are the OS essentials it needs to start. In
+    # particular DDA_GOLDFISH_API_KEY (the reviewer credential) and any
+    # vault/mail/provider secrets never reach it.
+    child_env = {k: os.environ[k] for k in CHILD_ENV_ALLOW if k in os.environ}
+    child_env.update({
+        "DDA_POLICY_FILE": str(policy_path),
+        "DDA_IPC_EVENTS": str(events_path),
+        "DDA_IPC_STATUS": str(status_path),
+        "DDA_KERNEL_STATUS": str(status_path),
+        # Containment: the audit hook refuses subprocess spawns, `os`-level
+        # raw mutation, and `.analysis` enumeration only when this is set
+        # (captured at hook install, before user code runs, so user code
+        # cannot switch it off). Set for every kernel, no exceptions.
+        "DDA_KERNEL_ACTIVE": "1",
+        "DDA_WORKDIR": str(workdir.root),
+        "DDA_MILESTONE": workdir.milestone or "",
+        "DDA_VARIANT": variant_id,
+        "DDA_RUN_ID": run_id,
+        "DDA_SESSION": session,
+        "DDA_LOCK_HASH": lock_hash,
+        "DDA_SEED": str(run_seed),
+        "PYTHONHASHSEED": str(run_seed % 4294967296),
+        # No proxy is inherited: the child can never be routed through a
+        # proxy chosen by the parent's environment.
+        "HTTP_PROXY": DEAD_PROXY,
+        "HTTPS_PROXY": DEAD_PROXY,
+    })
+    return child_env
+
+
+def _checked_baseline(bootstrap_path: str, child_env: dict, baseline_dir: str, kernel_config_text: str | None,
+                      ipc_dir: Path) -> tuple[dict, str]:
+    """Refuse an incomplete baseline stack, else return (versions, environment hash)."""
+    versions, missing, _wrappers = _preflight_baseline(bootstrap_path, child_env, baseline_dir)
+    preflight_err = preflight_error(versions, missing)
+    if preflight_err:
+        shutil.rmtree(ipc_dir, ignore_errors=True)
+        raise DdaError(f"dda kernel does not start: baseline preflight failed: {preflight_err} (§10.1a)")
+    if missing:
+        shutil.rmtree(ipc_dir, ignore_errors=True)
+        raise DdaError(f"dda kernel does not start: missing baseline packages: "
+                       f"{', '.join(missing)} (§10.1a); install the pinned set: "
+                       f"dda baseline install --yes \"<their words>\"")
+    env_hash = environment_hash(versions, kernel_config_text.encode("utf-8") if kernel_config_text is not None else None)
+    return versions, env_hash
+
+
+def _store_kernel_record(workdir: Workdir, record: dict) -> tuple[Path, str]:
+    """Write the kernel record file and return (record path, sha256 of the file)."""
+    kernels_dir = workdir.analysis / "runs" / "kernels"
+    kernels_dir.mkdir(parents=True, exist_ok=True)
+    record_path = kernels_dir / f"{record['run_id']}.json"
+    with open(record_path, "w", encoding="utf-8", newline="\n") as record_file:
+        json.dump(record, record_file, indent=2, sort_keys=True)
+        record_file.write("\n")
+    kernel_hash = hashlib.sha256(record_path.read_bytes()).hexdigest()
+    return record_path, kernel_hash
+
+
+def _import_child_events(audit_log_path: Path, child_events: list[dict], variant_id: str, run_id: str, session: str,
+                         lock_aliases: list[str], returncode: int, elapsed_s: float) -> None:
+    """Append the child's IPC events to the audit log, bounding the run with a kernel-stop."""
+    # Import the child's IPC events into the audit log through the locked
+    # appender — the only path kernel audit traffic takes into evidence.
+    # kernel-start/stop ride along; if the child died before logging its
+    # stop, the parent synthesizes one so the run is still bounded.
+    for event_record in child_events:
+        event_record = dict(event_record)
+        event_record.setdefault("variant", variant_id)
+        event_record.setdefault("run_id", run_id)
+        event_record.setdefault("session", session)
+        event_record.setdefault("type", "audit")
+        event_record.setdefault("kind", "audit")
+        chain.append(audit_log_path, event_record, spill_on_busy=True)
+    if not any(isinstance(r, dict) and r.get("event") == "kernel-stop" for r in child_events):
+        chain.append(audit_log_path, {"type": "audit", "kind": "audit", "event": "kernel-stop",
+                            "aliases": lock_aliases, "variant": variant_id, "run_id": run_id,
+                            "session": session, "returncode": returncode, "elapsed_s": elapsed_s,
+                            "synthesized": "child exited without logging kernel-stop"})
+
+
+def _capture_kernel_stdio(record: dict, capture_dir, proc: subprocess.CompletedProcess) -> None:
+    """Write the child's stdout/stderr files and note their paths on the record."""
+    capture_path = Path(capture_dir)
+    capture_path.mkdir(parents=True, exist_ok=True)
+    (capture_path / "stdout.txt").write_text(proc.stdout[-5_000_000:], encoding="utf-8", errors="replace")
+    (capture_path / "stderr.txt").write_text(proc.stderr[-5_000_000:], encoding="utf-8", errors="replace")
+    record["captured_stdout"] = str(capture_path / "stdout.txt")
+    record["captured_stderr"] = str(capture_path / "stderr.txt")
+
+
 def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str], *, session: str = "",
            seed: int | None = None, overlay: dict | None = None,
            capture_dir=None) -> dict:
@@ -950,89 +1098,24 @@ def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str
     run_id = hashlib.sha256(f"{lock_hash}:{variant_id}:{body_hash}:{time.time_ns()}".encode()).hexdigest()[:12]
     code_hash, blob_ptr = _hooks.write_blob(workdir, body_text)
     audit_log_path = ledger.audit_log(workdir)
-    chain.append(audit_log_path, {"type": "audit", "kind": "audit", "event": "kernel-launch", "aliases": sorted(spec_lock_record["aliases"]),
+    lock_aliases = sorted(spec_lock_record["aliases"])
+    chain.append(audit_log_path, {"type": "audit", "kind": "audit", "event": "kernel-launch", "aliases": lock_aliases,
                         "variant": variant_id, "run_id": run_id, "session": session})
 
     # Freeze the policy snapshot the locked subprocess will run under.
     # The child never reads spec.lock, the ledger, or any chain; it gets
     # everything from this file, which lives in a parent-owned IPC
     # directory outside the workdir.
-    #
-    # DDA_BASELINE_DIR (the test/harness stub channel) is read HERE, in
-    # the parent, validated, and frozen into the policy. It is stripped
-    # from the child env below: user code must not be able to inject a
-    # stub directory that shadows the real data stack.
-    baseline_dir = _baseline_dir()
-    config = load_config(workdir)
-    roots: dict[str, list[str]] = {}
-    hosts: set[str] = set()
-    for alias in sorted(spec_lock_record["aliases"]):
-        alias_locator = (config.get("data_roots") or {}).get(alias) or {}
-        paths = []
-        for declared_path in alias_locator.get("paths") or []:
-            canonical_root = canon(declared_path, str(workdir.root))
-            if canonical_root:
-                paths.append(canonical_root)
-        roots[alias] = paths
-        hosts |= {str(h).lower() for h in alias_locator.get("hosts") or []}
-    kernel_config_path = workdir.analysis / "kernel.yaml"
-    try:
-        kernel_config_text = kernel_config_path.read_text(encoding="utf-8")
-    except OSError:
-        kernel_config_text = None
-    policy = {"aliases": sorted(spec_lock_record["aliases"]), "roots": roots, "hosts": sorted(hosts),
-              "snapshots": canon(str(workdir.root / "derived" / "snapshots")),
-              "analysis_dir": canon(str(workdir.analysis)),
-              "script": canon(str(script_path)),
-              "allowed_dirs": sorted(set([p for ps in roots.values() for p in ps if p]
-                                         + [canon(str(workdir.root / "derived")),
-                                            canon(str(workdir.root / "outputs"))])),
-              "lock_hash": lock_hash, "variant": variant_id, "run_id": run_id,
-              "session": session, "seed": run_seed, "kernel_yaml": kernel_config_text,
-              "baseline_dir": baseline_dir,
-              "overlay": {str(k): str(v) for k, v in (overlay or {}).items()}}
-    policy_bytes = json.dumps(policy, sort_keys=True).encode("utf-8")
-    policy_hash = hashlib.sha256(policy_bytes).hexdigest()
-    ipc_dir = Path(tempfile.mkdtemp(prefix="dda-kernel-"))
-    policy_path = ipc_dir / "policy.json"
-    events_path = ipc_dir / "events.jsonl"
-    status_path = ipc_dir / "status.json"
-    policy_path.write_text(policy_bytes.decode("utf-8"), encoding="utf-8", newline="\n")
-    events_path.write_text("", encoding="utf-8")
-
-    # Allowlist, never dict(os.environ): the only parent variables the code
-    # under review inherits are the OS essentials it needs to start. In
-    # particular DDA_GOLDFISH_API_KEY (the reviewer credential) and any
-    # vault/mail/provider secrets never reach it.
-    child_env = {k: os.environ[k] for k in CHILD_ENV_ALLOW if k in os.environ}
+    policy_bytes, policy_hash, baseline_dir, kernel_config_text = _policy_snapshot(
+        workdir, spec_lock_record, variant_id, script_path, run_id, session, run_seed, lock_hash, overlay)
+    ipc_dir, policy_path, events_path, status_path = _write_ipc_policy(policy_bytes)
+    child_env = _child_env(policy_path, events_path, status_path, workdir, variant_id, run_id, session,
+                           lock_hash, run_seed)
     # Isolated launch: no PYTHONPATH/PYTHONHOME (a swapped `ddalib` on the
     # path would run as the kernel), `-I -P` so the child ignores any
     # ambient path configuration; the bootstrap file path is fixed to this
     # repo's scripts dir and pins `ddalib` back to it.
     bootstrap_path = str(Path(__file__).resolve().parent / "kernel_bootstrap.py")
-    child_env.update({
-        "DDA_POLICY_FILE": str(policy_path),
-        "DDA_IPC_EVENTS": str(events_path),
-        "DDA_IPC_STATUS": str(status_path),
-        "DDA_KERNEL_STATUS": str(status_path),
-        # Containment: the audit hook refuses subprocess spawns, `os`-level
-        # raw mutation, and `.analysis` enumeration only when this is set
-        # (captured at hook install, before user code runs, so user code
-        # cannot switch it off). Set for every kernel, no exceptions.
-        "DDA_KERNEL_ACTIVE": "1",
-        "DDA_WORKDIR": str(workdir.root),
-        "DDA_MILESTONE": workdir.milestone or "",
-        "DDA_VARIANT": variant_id,
-        "DDA_RUN_ID": run_id,
-        "DDA_SESSION": session,
-        "DDA_LOCK_HASH": lock_hash,
-        "DDA_SEED": str(run_seed),
-        "PYTHONHASHSEED": str(run_seed % 4294967296),
-        # No proxy is inherited: the child can never be routed through a
-        # proxy chosen by the parent's environment.
-        "HTTP_PROXY": DEAD_PROXY,
-        "HTTPS_PROXY": DEAD_PROXY,
-    })
     # Parent-owned baseline preflight: run the SAME startup check the
     # child will run, in an isolated interpreter with the exact child env,
     # BEFORE spawning the real kernel. The child's status file is
@@ -1043,17 +1126,8 @@ def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str
     # any user code executes.
     try:
         with kernel_run_slot(run_id):
-            versions, missing, _wrappers = _preflight_baseline(bootstrap_path, child_env, baseline_dir)
-            preflight_err = preflight_error(versions, missing)
-            if preflight_err:
-                shutil.rmtree(ipc_dir, ignore_errors=True)
-                raise DdaError(f"dda kernel does not start: baseline preflight failed: {preflight_err} (§10.1a)")
-            if missing:
-                shutil.rmtree(ipc_dir, ignore_errors=True)
-                raise DdaError(f"dda kernel does not start: missing baseline packages: "
-                               f"{', '.join(missing)} (§10.1a); install the pinned set: "
-                               f"dda baseline install --yes \"<their words>\"")
-            env_hash = environment_hash(versions, kernel_config_text.encode("utf-8") if kernel_config_text is not None else None)
+            versions, env_hash = _checked_baseline(bootstrap_path, child_env, baseline_dir, kernel_config_text,
+                                                   ipc_dir)
             start_time = time.time()
             # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
             # so its stdio encoding is the platform locale, not necessarily UTF-8.
@@ -1100,15 +1174,9 @@ def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str
               "display": status.get("display") if status_trusted else "untrusted (status not bound)",
               "returncode": proc.returncode,
               "elapsed_s": elapsed_s, "stdout_tail": proc.stdout[-2000:], "stderr_tail": proc.stderr[-2000:]}
-    kernels_dir = workdir.analysis / "runs" / "kernels"
-    kernels_dir.mkdir(parents=True, exist_ok=True)
-    record_path = kernels_dir / f"{run_id}.json"
-    with open(record_path, "w", encoding="utf-8", newline="\n") as record_file:
-        json.dump(record, record_file, indent=2, sort_keys=True)
-        record_file.write("\n")
     # Hash-bind the record: the `run` entry carries the sha256 of the
     # kernel file, so a hand-edited record no longer passes G6.
-    kernel_hash = hashlib.sha256(record_path.read_bytes()).hexdigest()
+    record_path, kernel_hash = _store_kernel_record(workdir, record)
     if not frozen:
         chain.append(ledger.specs_tried(workdir), {"type": "freeze", "variant": variant_id, "frozen_hash": body_hash,
                                              "run_id": run_id, "code_hash": code_hash})
@@ -1120,40 +1188,20 @@ def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str
                                          "replay": bool(overlay),
                                          "snapshot_overlay": {str(k): str(v) for k, v in (overlay or {}).items()}})
     chain.append(ledger.runs_log(workdir), {"type": "done", "session": session, "tool": "dda", "subcommand": "run",
-                                      "call": run_id, "aliases": sorted(spec_lock_record["aliases"]), "kind": "data",
+                                      "call": run_id, "aliases": lock_aliases, "kind": "data",
                                       "variant": variant_id, "code_hash": code_hash, "blob": blob_ptr,
                                       "kernel": f"runs/kernels/{run_id}.json"})
     from . import lineage as _lineage
     _lineage.stage_event(workdir, "run", lock_hash=lock_hash, version=spec_lock_record.get("version"),
                          variant=variant_id, run_id=run_id, body_hash=body_hash,
                          replay=bool(overlay), returncode=proc.returncode)
-    # Import the child's IPC events into the audit log through the locked
-    # appender — the only path kernel audit traffic takes into evidence.
-    # kernel-start/stop ride along; if the child died before logging its
-    # stop, the parent synthesizes one so the run is still bounded.
-    for event_record in child_events:
-        event_record = dict(event_record)
-        event_record.setdefault("variant", variant_id)
-        event_record.setdefault("run_id", run_id)
-        event_record.setdefault("session", session)
-        event_record.setdefault("type", "audit")
-        event_record.setdefault("kind", "audit")
-        chain.append(audit_log_path, event_record, spill_on_busy=True)
-    if not any(isinstance(r, dict) and r.get("event") == "kernel-stop" for r in child_events):
-        chain.append(audit_log_path, {"type": "audit", "kind": "audit", "event": "kernel-stop",
-                            "aliases": sorted(spec_lock_record["aliases"]), "variant": variant_id, "run_id": run_id,
-                            "session": session, "returncode": proc.returncode, "elapsed_s": elapsed_s,
-                            "synthesized": "child exited without logging kernel-stop"})
+    _import_child_events(audit_log_path, child_events, variant_id, run_id, session, lock_aliases,
+                         proc.returncode, elapsed_s)
     record["kernel_file"] = str(record_path)
     record["blob"] = blob_ptr
     if capture_dir is not None:
         # Full stdout/stderr for replay diffing (records carry tails only).
-        capture_path = Path(capture_dir)
-        capture_path.mkdir(parents=True, exist_ok=True)
-        (capture_path / "stdout.txt").write_text(proc.stdout[-5_000_000:], encoding="utf-8", errors="replace")
-        (capture_path / "stderr.txt").write_text(proc.stderr[-5_000_000:], encoding="utf-8", errors="replace")
-        record["captured_stdout"] = str(capture_path / "stdout.txt")
-        record["captured_stderr"] = str(capture_path / "stderr.txt")
+        _capture_kernel_stdio(record, capture_dir, proc)
     if proc.returncode != 0:
         raise DdaError(f"kernel exited {proc.returncode} (record: runs/kernels/{run_id}.json):\n"
                        f"{(proc.stderr or proc.stdout).strip()[-1500:]}", code=proc.returncode or 1)
