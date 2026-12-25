@@ -841,6 +841,166 @@ def render_verify_md(workdir: Workdir, verify_record: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _verify_tolerances(workdir: Workdir) -> tuple[str, tuple[str, float | None], dict[str, tuple[str, float | None]]]:
+    """Spec tolerance text plus the parsed global and per-output tolerances."""
+    try:
+        tol_text = lockhash.parse_sections(workdir.spec_path.read_text(encoding="utf-8")).get(
+            "Reproduction tolerance", "")
+    except (OSError, DdaError):
+        tol_text = ""
+    global_tolerance, per_path_tolerances = parse_tolerances(tol_text or "exact")
+    return tol_text, global_tolerance, per_path_tolerances
+
+
+def _live_only_alias_record(workdir: Workdir, alias: str, alias_profile: dict) -> dict:
+    """Verify record for a live-only alias: drift when its locator changed since profile."""
+    from .layout import load_config as _lc
+    locator = (_lc(workdir).get("data_roots") or {}).get(alias) or {}
+    current_descriptor = {"hosts": sorted(locator.get("hosts") or []),
+                "url_prefixes": sorted(locator.get("url_prefixes") or []),
+                "tool_patterns": sorted(locator.get("tool_patterns") or []),
+                "conn": locator.get("conn"), "pii": bool(locator.get("pii"))}
+    profile_descriptor = {k: v for k, v in (alias_profile.get("descriptor") or {}).items() if k in current_descriptor}
+    changed = current_descriptor != profile_descriptor
+    return {"kind": "live-only",
+            "drift": ("locator changed since profile" if changed else None)}
+
+
+def _snapshot_alias_record(workdir: Workdir, alias_profile: dict) -> dict:
+    """Verify record for a snapshot alias: check the copies, then record live drift."""
+    # Verify the snapshot copies themselves (G7 snapshot re-check).
+    snapshot_dir = workdir.root / (alias_profile.get("snapshot_dir") or "")
+    files = alias_profile.get("files") or {}
+    for live, file_entry in files.items():
+        snapshot_path = snapshot_dir / (file_entry.get("rel") or "")
+        if not snapshot_path.is_file():
+            raise DdaError(f"snapshot copy is missing: {alias_profile.get('snapshot_dir')}/{file_entry.get('rel')} "
+                           f"(re-run `dda profile`, §10.3)")
+        if sha256_file(snapshot_path) != file_entry.get("sha256"):
+            raise DdaError(f"snapshot copy changed since profile: "
+                           f"{alias_profile.get('snapshot_dir')}/{file_entry.get('rel')} "
+                           f"(raw data is immutable; investigate before re-profiling, §3.2 case 8)")
+    # Live drift: rehash the live files.
+    drifts = []
+    for live, file_entry in files.items():
+        live_path = Path(live)
+        if not live_path.is_absolute():
+            live_path = workdir.root / live
+        try:
+            live_hash = sha256_file(live_path) if live_path.is_file() else None
+        except OSError:
+            live_hash = None
+        if live_hash != file_entry.get("sha256"):
+            drifts.append(file_entry.get("rel") or live)
+    return {"kind": "snapshot", "snapshot_dir": alias_profile.get("snapshot_dir"),
+            "combined": alias_profile.get("combined"),
+            "drift": (f"live files changed since snapshot: {', '.join(sorted(drifts))}"
+                      if drifts else None)}
+
+
+def _merge_snapshot_overlays(workdir: Workdir, alias_profile: dict, overlay: dict[str, str],
+                             overlay_sources: dict[str, str]) -> None:
+    """Add one alias's live-to-snapshot file and root mappings to the replay overlay."""
+    snapshot_dir = workdir.root / (alias_profile.get("snapshot_dir") or "")
+    files = alias_profile.get("files") or {}
+    for live in files:
+        key = canonical_key(str(live))
+        previous_source = overlay_sources.get(key)
+        if previous_source is not None and canonical_path(previous_source) != canonical_path(str(live)):
+            raise DdaError(
+                f"dda verify refused: profile source files {previous_source} and {live} differ only by letter case; "
+                f"rename one and re-run `dda profile` (§10.3)")
+        overlay_sources[key] = str(live)
+        snapshot_path = _canon(workdir, str(snapshot_dir / files[live]["rel"]))
+        overlay[key] = snapshot_path
+    for live_root, snap_root in (alias_profile.get("roots") or {}).items():
+        overlay.setdefault(canonical_key(str(live_root)), _canon(workdir, str(snap_root)))
+
+
+def _verify_alias_snapshots(workdir: Workdir, profile: dict, lock_components) -> tuple[dict[str, dict], dict[str, str]]:
+    """Check every locked alias; return its verify records and the replay overlay."""
+    alias_verify_records: dict[str, dict] = {}
+    overlay: dict[str, str] = {}
+    overlay_sources: dict[str, str] = {}
+    for alias in sorted(lock_components.aliases):
+        alias_profile = (profile.get("aliases") or {}).get(alias)
+        if alias_profile is None:
+            raise DdaError(f"profile has no entry for locked alias {alias!r}: re-run `dda profile`")
+        if alias_profile.get("kind") == "live-only":
+            alias_verify_records[alias] = _live_only_alias_record(workdir, alias, alias_profile)
+            continue
+        alias_verify_records[alias] = _snapshot_alias_record(workdir, alias_profile)
+        _merge_snapshot_overlays(workdir, alias_profile, overlay, overlay_sources)
+    return alias_verify_records, overlay
+
+
+def _reference_run_entry(workdir: Workdir, variant_id: str, lock_hash: str, body_hash: str) -> dict | None:
+    """Latest successful run of the locked body under this lock, or None."""
+    from . import kernel as _kernel
+    for run_entry in reversed(_kernel.run_entries(workdir, variant_id)):
+        if (run_entry.get("type") == "run" and run_entry.get("lock_hash") == lock_hash
+                and run_entry.get("body_hash") == body_hash and run_entry.get("returncode") == 0):
+            return run_entry
+    return None
+
+
+def _replay_differences(temp_dir: Path, before: dict[str, str], mid: dict[str, str], after: dict[str, str],
+                        global_tolerance: tuple[str, float | None],
+                        per_path_tolerances: dict[str, tuple[str, float | None]]) -> tuple[str, list[str], str]:
+    """Diff the two replays; return the stdout note, mismatches, and agreement text."""
+    stdout_1 = (temp_dir / "r1" / "stdout.txt").read_bytes()
+    stdout_2 = (temp_dir / "r2" / "stdout.txt").read_bytes()
+    stdout_tol_kind, stdout_tol_eps = tolerance_for("stdout", global_tolerance, per_path_tolerances)
+    stdout_matches, stdout_note = compare_outputs(stdout_1, stdout_2, stdout_tol_kind, stdout_tol_eps, "stdout")
+    deltas = []
+    for rel in sorted(set(_delta(before, mid)) | set(_delta(mid, after))):
+        hash_1 = mid.get(rel)
+        hash_2 = after.get(rel)
+        deltas.append((rel, hash_1, hash_2))
+    mismatches = []
+    agreements = [f"stdout: {stdout_note}"]
+    if not stdout_matches:
+        mismatches.append(f"stdout differs beyond tolerance ({stdout_note})")
+    for rel, hash_1, hash_2 in deltas:
+        if hash_1 is None or hash_2 is None:
+            mismatches.append(f"{rel}: present in one replay only")
+            continue
+        if hash_1 == hash_2:
+            agreements.append(f"{rel}: byte-identical")
+            continue
+        # Both replays write the same path in place, so equal hashes mean
+        # the replays agreed; different hashes mean they did not. (Numeric
+        # tolerance across replays applies to captured stdout, above.)
+        mismatches.append(f"{rel}: bytes differ between replays")
+    # Per-replay distinct files (only in one delta side) were handled above.
+    return stdout_note, mismatches, "; ".join(agreements)
+
+
+def _verify_note_and_status(alias_verify_records: dict[str, dict], mismatches: list[str]) -> tuple[str | None, str]:
+    """Live-source note (or None) and the overall verify status line."""
+    live_only = [a for a, r in alias_verify_records.items() if r.get("kind") == "live-only"]
+    live_note = None
+    if live_only and mismatches:
+        live_note = ("irreproducible: live source drifted — aliases "
+                     + ", ".join(sorted(live_only)) + " have no materialized snapshot, "
+                     "so the replay ran against live data (§10.3)")
+
+    if live_note:
+        status = "mismatch (live-only source)"
+    elif mismatches:
+        status = "mismatch: " + "; ".join(mismatches[:3])
+    else:
+        status = "reproduced within tolerance"
+    return live_note, status
+
+
+def _write_verify_artifacts(workdir: Workdir, verify_record: dict) -> None:
+    """Write verify.json and verify.md for a verify record."""
+    (workdir.analysis / VERIFY_JSON).write_text(json.dumps(verify_record, indent=2, sort_keys=True) + "\n",
+                                          encoding="utf-8")
+    (workdir.analysis / VERIFY_MD).write_text(render_verify_md(workdir, verify_record), encoding="utf-8")
+
+
 def do_verify(workdir: Workdir) -> dict:
     """Replay the locked variant twice against the snapshot; record evidence.
 
@@ -867,85 +1027,13 @@ def do_verify(workdir: Workdir) -> dict:
     if profile.get("lock_hash") != lock_components.lock_hash:
         raise DdaError("the profile predates the current lock (spec changed or amended): "
                        "re-run `dda profile` before `dda verify` (G5)")
-    try:
-        tol_text = lockhash.parse_sections(workdir.spec_path.read_text(encoding="utf-8")).get(
-            "Reproduction tolerance", "")
-    except (OSError, DdaError):
-        tol_text = ""
-    global_tolerance, per_path_tolerances = parse_tolerances(tol_text or "exact")
+    tol_text, global_tolerance, per_path_tolerances = _verify_tolerances(workdir)
 
     # Snapshot integrity + live drift, per alias.
-    alias_verify_records: dict[str, dict] = {}
-    overlay: dict[str, str] = {}
-    overlay_sources: dict[str, str] = {}
-    drift_any = False
-    for alias in sorted(lock_components.aliases):
-        alias_profile = (profile.get("aliases") or {}).get(alias)
-        if alias_profile is None:
-            raise DdaError(f"profile has no entry for locked alias {alias!r}: re-run `dda profile`")
-        if alias_profile.get("kind") == "live-only":
-            from .layout import load_config as _lc
-            locator = (_lc(workdir).get("data_roots") or {}).get(alias) or {}
-            current_descriptor = {"hosts": sorted(locator.get("hosts") or []),
-                        "url_prefixes": sorted(locator.get("url_prefixes") or []),
-                        "tool_patterns": sorted(locator.get("tool_patterns") or []),
-                        "conn": locator.get("conn"), "pii": bool(locator.get("pii"))}
-            profile_descriptor = {k: v for k, v in (alias_profile.get("descriptor") or {}).items() if k in current_descriptor}
-            changed = current_descriptor != profile_descriptor
-            drift_any = drift_any or changed
-            alias_verify_records[alias] = {"kind": "live-only",
-                                 "drift": ("locator changed since profile" if changed else None)}
-            continue
-        # Verify the snapshot copies themselves (G7 snapshot re-check).
-        snapshot_dir = workdir.root / (alias_profile.get("snapshot_dir") or "")
-        files = alias_profile.get("files") or {}
-        for live, file_entry in files.items():
-            snapshot_path = snapshot_dir / (file_entry.get("rel") or "")
-            if not snapshot_path.is_file():
-                raise DdaError(f"snapshot copy is missing: {alias_profile.get('snapshot_dir')}/{file_entry.get('rel')} "
-                               f"(re-run `dda profile`, §10.3)")
-            if sha256_file(snapshot_path) != file_entry.get("sha256"):
-                raise DdaError(f"snapshot copy changed since profile: "
-                               f"{alias_profile.get('snapshot_dir')}/{file_entry.get('rel')} "
-                               f"(raw data is immutable; investigate before re-profiling, §3.2 case 8)")
-        # Live drift: rehash the live files.
-        drifts = []
-        for live, file_entry in files.items():
-            live_path = Path(live)
-            if not live_path.is_absolute():
-                live_path = workdir.root / live
-            try:
-                live_hash = sha256_file(live_path) if live_path.is_file() else None
-            except OSError:
-                live_hash = None
-            if live_hash != file_entry.get("sha256"):
-                drifts.append(file_entry.get("rel") or live)
-        if drifts:
-            drift_any = drift_any or True
-        alias_verify_records[alias] = {"kind": "snapshot", "snapshot_dir": alias_profile.get("snapshot_dir"),
-                             "combined": alias_profile.get("combined"),
-                             "drift": (f"live files changed since snapshot: {', '.join(sorted(drifts))}"
-                                       if drifts else None)}
-        for live in files:
-            key = canonical_key(str(live))
-            previous_source = overlay_sources.get(key)
-            if previous_source is not None and canonical_path(previous_source) != canonical_path(str(live)):
-                raise DdaError(
-                    f"dda verify refused: profile source files {previous_source} and {live} differ only by letter case; "
-                    f"rename one and re-run `dda profile` (§10.3)")
-            overlay_sources[key] = str(live)
-            snapshot_path = _canon(workdir, str(snapshot_dir / files[live]["rel"]))
-            overlay[key] = snapshot_path
-        for live_root, snap_root in (alias_profile.get("roots") or {}).items():
-            overlay.setdefault(canonical_key(str(live_root)), _canon(workdir, str(snap_root)))
+    alias_verify_records, overlay = _verify_alias_snapshots(workdir, profile, lock_components)
 
     # Reference run: latest successful run of the locked body under this lock.
-    reference_run = None
-    for run_entry in reversed(_kernel.run_entries(workdir, variant_id)):
-        if (run_entry.get("type") == "run" and run_entry.get("lock_hash") == lock_components.lock_hash
-                and run_entry.get("body_hash") == body_hash and run_entry.get("returncode") == 0):
-            reference_run = run_entry
-            break
+    reference_run = _reference_run_entry(workdir, variant_id, lock_components.lock_hash, body_hash)
     seed = int(reference_run["seed"]) if reference_run and reference_run.get("seed") is not None else None
 
     temp_dir = Path(tempfile.mkdtemp(prefix="dda-verify-"))
@@ -960,9 +1048,7 @@ def do_verify(workdir: Workdir) -> dict:
                    "tolerance_text": (tol_text or "exact").strip() or "exact", "aliases": alias_verify_records,
                    "replays": replays, "agreement": None, "status": f"error: replay crashed: {exc}",
                    "evals_matched": 0, "evals_passed": 0, "evals": [], "live_only_note": None}
-            (workdir.analysis / VERIFY_JSON).write_text(json.dumps(verify_record, indent=2, sort_keys=True) + "\n",
-                                                  encoding="utf-8")
-            (workdir.analysis / VERIFY_MD).write_text(render_verify_md(workdir, verify_record), encoding="utf-8")
+            _write_verify_artifacts(workdir, verify_record)
             raise
         mid = _tracked_hashes(workdir)
         replay_2 = _kernel.do_run(workdir, variant_id, str(script_path), [], session="", seed=replay_1["seed"],
@@ -970,32 +1056,8 @@ def do_verify(workdir: Workdir) -> dict:
         after = _tracked_hashes(workdir)
 
         # Diff: full stdout + outputs/derived deltas, replay1 vs replay2.
-        stdout_1 = (temp_dir / "r1" / "stdout.txt").read_bytes()
-        stdout_2 = (temp_dir / "r2" / "stdout.txt").read_bytes()
-        stdout_tol_kind, stdout_tol_eps = tolerance_for("stdout", global_tolerance, per_path_tolerances)
-        stdout_matches, stdout_note = compare_outputs(stdout_1, stdout_2, stdout_tol_kind, stdout_tol_eps, "stdout")
-        deltas = []
-        for rel in sorted(set(_delta(before, mid)) | set(_delta(mid, after))):
-            hash_1 = mid.get(rel)
-            hash_2 = after.get(rel)
-            deltas.append((rel, hash_1, hash_2))
-        mismatches = []
-        agreements = [f"stdout: {stdout_note}"]
-        if not stdout_matches:
-            mismatches.append(f"stdout differs beyond tolerance ({stdout_note})")
-        for rel, hash_1, hash_2 in deltas:
-            if hash_1 is None or hash_2 is None:
-                mismatches.append(f"{rel}: present in one replay only")
-                continue
-            if hash_1 == hash_2:
-                agreements.append(f"{rel}: byte-identical")
-                continue
-            # Both replays write the same path in place, so equal hashes mean
-            # the replays agreed; different hashes mean they did not. (Numeric
-            # tolerance across replays applies to captured stdout, above.)
-            mismatches.append(f"{rel}: bytes differ between replays")
-        # Per-replay distinct files (only in one delta side) were handled above.
-        agreement = "; ".join(agreements)
+        stdout_note, mismatches, agreement = _replay_differences(
+            temp_dir, before, mid, after, global_tolerance, per_path_tolerances)
         for replay_result, replay_label in ((replay_1, "r1"), (replay_2, "r2")):
             replays.append({"run_id": replay_result["run_id"], "seed": replay_result["seed"],
                             "returncode": replay_result["returncode"],
@@ -1006,19 +1068,7 @@ def do_verify(workdir: Workdir) -> dict:
         check_results = run_eval_checks(workdir, matched)
         evals_passed = sum(1 for e in check_results if e["status"] in ("pass", "no-check"))
         evals_failed = [e for e in check_results if e["status"] == "fail"]
-        live_only = [a for a, r in alias_verify_records.items() if r.get("kind") == "live-only"]
-        live_note = None
-        if live_only and mismatches:
-            live_note = ("irreproducible: live source drifted — aliases "
-                         + ", ".join(sorted(live_only)) + " have no materialized snapshot, "
-                         "so the replay ran against live data (§10.3)")
-
-        if live_note:
-            status = "mismatch (live-only source)"
-        elif mismatches:
-            status = "mismatch: " + "; ".join(mismatches[:3])
-        else:
-            status = "reproduced within tolerance"
+        live_note, status = _verify_note_and_status(alias_verify_records, mismatches)
         verify_record = {"lock_hash": lock_components.lock_hash, "variant": variant_id, "body_hash": body_hash,
                "tolerance_text": (tol_text or "exact").strip() or "exact",
                "tolerance": {"global": list(global_tolerance), "per_path": {k: list(v) for k, v in per_path_tolerances.items()}},
@@ -1034,9 +1084,7 @@ def do_verify(workdir: Workdir) -> dict:
                           "note": (next((c["note"] for c in check_results if c["case"] == m["case"]), ""))}
                          for m in matched],
                "live_only_note": live_note}
-        (workdir.analysis / VERIFY_JSON).write_text(json.dumps(verify_record, indent=2, sort_keys=True) + "\n",
-                                              encoding="utf-8")
-        (workdir.analysis / VERIFY_MD).write_text(render_verify_md(workdir, verify_record), encoding="utf-8")
+        _write_verify_artifacts(workdir, verify_record)
         from . import lineage as _lineage
         _lineage.stage_event(workdir, "verify", lock_hash=lock_components.lock_hash,
                              version=spec_lock_record.get("version"), variant=variant_id, status=status)
