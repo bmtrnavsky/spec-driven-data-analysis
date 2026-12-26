@@ -118,7 +118,8 @@ class HomeVenvTests(unittest.TestCase):
                        "run `dda install --venv`", "add the hooks block it prints",
                        "run `dda doctor`", "delete the old folder"):
             self.assertIn(phrase, legacy["detail"])
-        expected_remove = f'rmdir /s /q "{fake_repo / ".venv"}"' if os.name == "nt" else f'rm -rf "{fake_repo / ".venv"}"'
+        expected_remove = (f'Remove-Item -LiteralPath "{fake_repo / ".venv"}" -Recurse -Force'
+                           if os.name == "nt" else f'rm -rf "{fake_repo / ".venv"}"')
         self.assertIn(expected_remove, legacy["detail"])
 
     def test_kernel_and_baseline_use_home_venv_when_present(self):
@@ -153,6 +154,19 @@ class HomeVenvTests(unittest.TestCase):
                              input=payload, capture_output=True, text=True, env=dict(self.env))
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout), {})
+
+    def test_environment_hash_follows_kernel_python_not_launcher(self):
+        # 0.9.11 hashed the interpreter that ran the kernel. That formula must
+        # not change when a different Python launches dda on 0.9.12.
+        import hashlib
+        from ddalib import kernel
+        versions = {"pandas": "3.1.2", "numpy": "2.5.5"}
+        hash_0911_for_3147 = hashlib.sha256(
+            ("numpy==2.5.5\npandas==3.1.2\npython=3.14.7\nkernel.yaml=absent\n").encode("utf-8")
+        ).hexdigest()
+        with mock.patch.object(sys, "version", "3.12.10 (a different launcher)"):
+            self.assertEqual(kernel.environment_hash(versions, None, "3.14.7"), hash_0911_for_3147)
+        self.assertNotEqual(kernel.environment_hash(versions, None, "3.14.9"), hash_0911_for_3147)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,11 @@ class BaselineTests(unittest.TestCase):
         # A complete stack never tells the reader to install anything.
         self.assertNotIn("kernel-baseline-install", names)
 
+    def test_preflight_reports_kernel_python_version(self):
+        self.stack()
+        rep = kernel.baseline_report()
+        self.assertEqual(rep["python"], sys.version.split()[0])
+
     def test_missing_package_fails_and_names_the_install_command(self):
         self.stack(missing="pyarrow")
         rep = kernel.baseline_report()

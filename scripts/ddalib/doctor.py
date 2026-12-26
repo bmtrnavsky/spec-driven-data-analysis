@@ -35,8 +35,9 @@ def _check(status: str, name: str, detail: str = "") -> dict:
 
 def legacy_venv_switch_steps(legacy: Path) -> str:
     """Exact hand-switch from the old plugin-folder venv to the shared home venv."""
-    remove_cmd = f'rmdir /s /q "{legacy}"' if os.name == "nt" else f'rm -rf "{legacy}"'
-    return (f"old plugin venv found at {legacy} (hooks still point at it). To switch: "
+    remove_cmd = (f'Remove-Item -LiteralPath "{legacy}" -Recurse -Force' if os.name == "nt"
+                  else f'rm -rf "{legacy}"')
+    return (f"old plugin venv found at {legacy} (left over from the old install). To switch: "
             "1) back up the profile config.yaml; 2) remove the SDDA hook block from config.yaml "
             "(fail-closed hooks block every tool when this interpreter is gone); "
             f"3) run `dda install --venv` (creates {venv_dir()}); 4) add the hooks block it prints to config.yaml; "

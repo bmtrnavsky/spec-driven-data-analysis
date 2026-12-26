@@ -1208,7 +1208,7 @@ def main(argv: list[str]) -> int:
         # incomplete: a missing package is the finding, not its wrappers.
         wrappers = {} if missing else apply_wrappers(cast("Ctx", _CheckCtx()))
         print(json.dumps({"ok": not missing, "versions": versions, "missing": missing,
-                          "wrappers": wrappers}))
+                          "wrappers": wrappers, "python": sys.version.split()[0]}))
         return 0 if not missing else 7
     if not argv:
         print("usage: python -I -P <scripts>/ddalib/kernel_bootstrap.py <script> [args...]", file=sys.stderr)

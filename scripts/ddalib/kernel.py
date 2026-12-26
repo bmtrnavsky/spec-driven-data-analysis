@@ -684,10 +684,10 @@ def baseline_report() -> dict:
     """
     bootstrap_path = str(Path(__file__).resolve().parent / "kernel_bootstrap.py")
     child_env = {k: os.environ[k] for k in CHILD_ENV_ALLOW if k in os.environ}
-    versions, missing, wrappers = _preflight_baseline(bootstrap_path, child_env, _baseline_dir())
+    versions, missing, wrappers, python_version = _preflight_baseline(bootstrap_path, child_env, _baseline_dir())
     error_message = preflight_error(versions, missing)
     return {"versions": versions, "missing": missing, "wrappers": wrappers,
-            "preflight_error": error_message}
+            "python": python_version, "preflight_error": error_message}
 
 
 def kernel_python() -> str:
@@ -796,22 +796,25 @@ def do_baseline_install(yes: str, wd: Workdir | None = None) -> tuple[int, list[
         install_slot.__exit__(None, None, None)
 
 
-def environment_hash(versions: dict[str, str | None], kernel_yaml: bytes | None) -> str:
+def environment_hash(versions: dict[str, str | None], kernel_yaml: bytes | None,
+                     python_version: str | None = None) -> str:
     lines = [f"{p}=={versions.get(p) or 'missing'}" for p in sorted(versions)]
-    lines.append(f"python={sys.version.split()[0]}")
+    # The kernel's interpreter, not the launcher's: inside the kernel `sys.version`
+    # is right; the parent passes the preflight's `python_version`.
+    lines.append(f"python={python_version or sys.version.split()[0]}")
     lines.append(f"kernel.yaml={'sha256:' + hashlib.sha256(kernel_yaml).hexdigest() if kernel_yaml is not None else 'absent'}")
     return hashlib.sha256(("\n".join(lines) + "\n").encode("utf-8")).hexdigest()
 
 
-def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[dict, list[str], dict]:
+def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[dict, list[str], dict, str]:
     """Parent-owned baseline check, in an isolated child interpreter.
 
     Runs `kernel_bootstrap --check-baseline` with the exact env the real
     kernel will get (plus the parent-supplied stub dir on argv, never via
-    the environment), and returns (versions, missing, wrappers). The record's
-    baseline verdict comes from here — never from the kernel's own status
-    file, which user code can rewrite. Fail closed: any preflight failure
-    looks like a missing stack, not a pass.
+    the environment), and returns (versions, missing, wrappers, python).
+    The record's baseline verdict and kernel Python version come from here
+    — never from the kernel's own status file, which user code can rewrite.
+    Fail closed: any preflight failure looks like a missing stack, not a pass.
     """
     argv = [kernel_python(), "-I", "-P", bootstrap, "--check-baseline",
             baseline_dir if baseline_dir else "-"]
@@ -820,17 +823,19 @@ def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[d
                               errors="replace", timeout=120)
         payload = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        return {}, ["preflight did not complete"], {}
+        return {}, ["preflight did not complete"], {}, ""
     if not isinstance(payload, dict) or proc.returncode != 0 and not payload.get("missing"):
         if isinstance(payload, dict) and payload.get("error"):
-            return {}, [f"preflight did not complete: {payload['error']}"], {}
-        return {}, ["preflight did not complete"], {}
+            return {}, [f"preflight did not complete: {payload['error']}"], {}, ""
+        return {}, ["preflight did not complete"], {}, ""
     versions = payload.get("versions")
     missing = payload.get("missing")
     wrappers = payload.get("wrappers")
-    if not isinstance(versions, dict) or not isinstance(missing, list):
-        return {}, ["preflight returned an invalid report"], {}
-    return versions, [str(m) for m in missing], wrappers if isinstance(wrappers, dict) else {}
+    python_version = payload.get("python")
+    if (not isinstance(versions, dict) or not isinstance(missing, list)
+            or not isinstance(python_version, str) or not python_version):
+        return {}, ["preflight returned an invalid report"], {}, ""
+    return versions, [str(m) for m in missing], wrappers if isinstance(wrappers, dict) else {}, python_version
 
 
 def _read_child_status(status_path: Path, run_id: str) -> tuple[dict, bool]:
@@ -1001,9 +1006,9 @@ def _child_env(policy_path: Path, events_path: Path, status_path: Path, workdir:
 
 
 def _checked_baseline(bootstrap_path: str, child_env: dict, baseline_dir: str, kernel_config_text: str | None,
-                      ipc_dir: Path) -> tuple[dict, str]:
-    """Refuse an incomplete baseline stack, else return (versions, environment hash)."""
-    versions, missing, _wrappers = _preflight_baseline(bootstrap_path, child_env, baseline_dir)
+                      ipc_dir: Path) -> tuple[dict, str, str]:
+    """Refuse an incomplete baseline stack, else return (versions, environment hash, kernel python version)."""
+    versions, missing, _wrappers, python_version = _preflight_baseline(bootstrap_path, child_env, baseline_dir)
     preflight_err = preflight_error(versions, missing)
     if preflight_err:
         shutil.rmtree(ipc_dir, ignore_errors=True)
@@ -1013,8 +1018,9 @@ def _checked_baseline(bootstrap_path: str, child_env: dict, baseline_dir: str, k
         raise DdaError(f"dda kernel does not start: missing baseline packages: "
                        f"{', '.join(missing)} (§10.1a); install the pinned set: "
                        f"dda baseline install --yes \"<their words>\"")
-    env_hash = environment_hash(versions, kernel_config_text.encode("utf-8") if kernel_config_text is not None else None)
-    return versions, env_hash
+    env_hash = environment_hash(versions, kernel_config_text.encode("utf-8") if kernel_config_text is not None else None,
+                                python_version)
+    return versions, env_hash, python_version
 
 
 def _store_kernel_record(workdir: Workdir, record: dict) -> tuple[Path, str]:
@@ -1131,8 +1137,8 @@ def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str
     # any user code executes.
     try:
         with kernel_run_slot(run_id):
-            versions, env_hash = _checked_baseline(bootstrap_path, child_env, baseline_dir, kernel_config_text,
-                                                   ipc_dir)
+            versions, env_hash, kernel_python_version = _checked_baseline(bootstrap_path, child_env, baseline_dir,
+                                                                          kernel_config_text, ipc_dir)
             start_time = time.time()
             # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
             # so its stdio encoding is the platform locale, not necessarily UTF-8.
@@ -1167,7 +1173,7 @@ def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str
         child_policy=status.get("network_policy") if status_trusted else None,
     )
     record = {"run_id": run_id, "variant": variant_id, "variant_key": variant_registration.get("variant_key"),
-              "lock_hash": lock_hash, "seed": run_seed, "python": sys.version.split()[0],
+              "lock_hash": lock_hash, "seed": run_seed, "python": kernel_python_version,
               "ipc": True, "policy_hash": policy_hash, "event_count": len(child_events),
               "baseline": versions, "environment_hash": env_hash, "network_policy": network_policy,
               "status_trusted": status_trusted,

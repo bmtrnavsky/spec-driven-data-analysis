@@ -1409,7 +1409,7 @@ class TestKernelDoRunCharacterization(_CharBase):
         seen2, rec2 = self._spy_mkdtemp(kernel)
         with patch.object(kernel.tempfile, "mkdtemp", side_effect=rec2), \
              patch.object(kernel, "_preflight_baseline",
-                          return_value=({}, ["preflight did not complete"], {})):
+                          return_value=({}, ["preflight did not complete"], {}, "")):
             with self.assertRaises(DdaError) as cm:
                 kernel.do_run(self.wd, "v1", str(script), [])
         self.assertEqual(

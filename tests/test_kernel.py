@@ -464,6 +464,24 @@ class TestKernelRun(Base):
         self.assertTrue((self.wd.root / "derived" / "out.csv").is_file())
         self.assertEqual((self.raw / "orders.csv").read_text(encoding="utf-8"), ORDERS)
 
+    def test_kernel_record_python_and_env_hash_come_from_preflight(self):
+        # The kernel can run under the home venv while a different Python
+        # launches dda: the record and hash must name the preflight interpreter.
+        from unittest import mock
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        preflight_versions = {package: "1.0" for package in kernel.BASELINE}
+        with mock.patch.object(kernel, "_preflight_baseline",
+                               return_value=(preflight_versions, [], {}, "9.9.9")):
+            rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-py", seed=5)
+        self.assertEqual(rec["returncode"], 0, rec.get("stderr_tail"))
+        self.assertEqual(rec["python"], "9.9.9")
+        self.assertNotEqual(rec["python"], sys.version.split()[0])
+        self.assertEqual(rec["environment_hash"], kernel.environment_hash(rec["baseline"], None, "9.9.9"))
+
     def test_failed_pyarrow_wrap_degrades_to_detect_only(self):
         # pyarrow imports (so the startup check passes) but wrapping raises:
         # the record must name the unenforced gap plainly, never a bare

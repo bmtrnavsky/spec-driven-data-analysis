@@ -63,8 +63,10 @@ agent:
    `pre_llm_call` entries that call `dda_hook.py`).
 3. Reload the profile's Hermes session or gateway so it reads `config.yaml`
    again. Tools work again.
-4. Repair SDDA from a normal terminal. Run `python scripts/dda.py install --venv`
-   in the plugin folder, replace the hooks block with what it prints, and run
+4. Repair SDDA from a normal terminal. Set `HERMES_HOME` to the profile's Hermes
+   home folder so `dda` uses that profile's SDDA home (`<HERMES_HOME>/dda`), not
+   `~/.hermes/dda`. Then run `python scripts/dda.py install --venv` in the plugin
+   folder, replace the hooks block with what it prints, and run
    `python scripts/dda.py doctor`.
 
 ## What it does
