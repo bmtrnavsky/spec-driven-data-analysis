@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import chain, ledger, lockstate
-from .layout import ALIAS_RE, DdaError, Workdir, dda_home, load_config, read_text_lf
+from .layout import ALIAS_RE, DdaError, Workdir, dda_home, load_config, read_text_lf, venv_python
 from .matching import canon
 
 # Required baseline data stack, always installed and pinned (§10.1a).
@@ -690,6 +690,12 @@ def baseline_report() -> dict:
             "preflight_error": error_message}
 
 
+def kernel_python() -> str:
+    """Interpreter for the kernel and the baseline: the shared home venv when it exists."""
+    python_path = venv_python()
+    return python_path.as_posix() if python_path.is_file() else sys.executable
+
+
 def baseline_install_argv() -> list[str]:
     """The exact command that installs the pinned set into the kernel interpreter.
 
@@ -698,9 +704,9 @@ def baseline_install_argv() -> list[str]:
     """
     uv_path = shutil.which("uv")
     if uv_path:
-        return [uv_path, "pip", "install", "--require-hashes", "--python", sys.executable,
+        return [uv_path, "pip", "install", "--require-hashes", "--python", kernel_python(),
                 "-r", str(BASELINE_LOCK)]
-    return [sys.executable, "-m", "pip", "install", "--require-hashes",
+    return [kernel_python(), "-m", "pip", "install", "--require-hashes",
             "-r", str(BASELINE_LOCK)]
 
 
@@ -724,7 +730,7 @@ def do_baseline_install(yes: str, wd: Workdir | None = None) -> tuple[int, list[
         pins = baseline_lock()
         argv = baseline_install_argv()
         target_ledger = ledger.ledger_path(wd) if wd is not None else ledger.baseline_ledger()
-        lines = [f"installing {len(BASELINE)} pinned baseline package(s) into {sys.executable}",
+        lines = [f"installing {len(BASELINE)} pinned baseline package(s) into {kernel_python()}",
                  "  " + " ".join(argv)]
 
         def _record(versions_recorded: dict, missing_recorded: list, all_installed: bool,
@@ -732,7 +738,7 @@ def do_baseline_install(yes: str, wd: Workdir | None = None) -> tuple[int, list[
             chain.append(target_ledger, {
                 "type": "baseline-install",
                 "yes": yes.strip(),
-                "interpreter": sys.executable,
+                "interpreter": kernel_python(),
                 "versions": dict(versions_recorded),
                 "missing": list(missing_recorded),
                 "ok": all_installed,
@@ -807,7 +813,7 @@ def _preflight_baseline(bootstrap: str, env: dict, baseline_dir: str) -> tuple[d
     file, which user code can rewrite. Fail closed: any preflight failure
     looks like a missing stack, not a pass.
     """
-    argv = [sys.executable, "-I", "-P", bootstrap, "--check-baseline",
+    argv = [kernel_python(), "-I", "-P", bootstrap, "--check-baseline",
             baseline_dir if baseline_dir else "-"]
     try:
         proc = subprocess.run(argv, env=env, capture_output=True, text=True,
@@ -1130,7 +1136,7 @@ def do_run(workdir: Workdir, variant_id: str, script: str, script_args: list[str
             start_time = time.time()
             # errors="replace": the child runs `-I` (PYTHONUTF8 is ignored there),
             # so its stdio encoding is the platform locale, not necessarily UTF-8.
-            proc = subprocess.run([sys.executable, "-I", "-P", bootstrap_path, str(script_path), *script_args],
+            proc = subprocess.run([kernel_python(), "-I", "-P", bootstrap_path, str(script_path), *script_args],
                                   cwd=str(workdir.root), env=child_env, capture_output=True, text=True,
                                   errors="replace")
             elapsed_s = round(time.time() - start_time, 3)

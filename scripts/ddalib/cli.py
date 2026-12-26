@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, approvals, binding, chain, doctor, footer, kernel, ledger, lockhash, lockstate, review
-from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, read_text_raw
+from .layout import LAYOUT_DIRS, LAYOUT_FILES, REPO_ROOT, TEMPLATES_DIR, DdaError, Workdir, dda_home, read_text_raw, venv_dir, venv_python
 
 EXIT_NOT_IMPLEMENTED = 3
 # A gate failure that is MAJOR (§7.2): stop and ask the user. 3 and 4 are taken
@@ -135,11 +135,32 @@ def cmd_hash(args) -> int:
     return 0
 
 
-def _plugin_python() -> tuple[str, bool]:
-    venv_python = REPO_ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if venv_python.is_file():
-        return venv_python.as_posix(), True
+def _hooks_python() -> tuple[str, bool]:
+    python_path = venv_python()
+    if python_path.is_file():
+        return python_path.as_posix(), True
     return Path(sys.executable).as_posix(), False
+
+
+def _ensure_home_venv() -> Path:
+    target = venv_dir()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = dda_home() / "venv.lock"
+    try:
+        with chain.FileLock(lock_path, timeout=300):
+            if venv_python().is_file():
+                return target
+            uv_path = shutil.which("uv")
+            if not uv_path:
+                raise DdaError("uv not found on PATH; install uv or create the SDDA home venv manually (Python >= 3.11)")
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)  # incomplete dir (no python) left under the lock
+            subprocess.run([uv_path, "venv", "--python", ">=3.11", str(target)], check=True)
+            if not venv_python().is_file():
+                raise DdaError(f"uv finished but {venv_python()} is missing")
+            return target
+    except chain.ChainBusy:
+        raise DdaError(f"SDDA venv is busy: another install holds {lock_path}. Retry when it finishes.") from None
 
 
 def hooks_yaml(python: str) -> str:
@@ -157,13 +178,11 @@ def hooks_yaml(python: str) -> str:
 
 def cmd_install(args) -> int:
     if args.venv:
-        uv_path = shutil.which("uv")
-        if not uv_path:
-            raise DdaError("uv not found on PATH; install uv or create .venv manually (Python >= 3.11)")
-        subprocess.run([uv_path, "venv", "--python", ">=3.11", str(REPO_ROOT / ".venv")], check=True)
-    python, is_venv = _plugin_python()
+        target = _ensure_home_venv()
+        print(f"# SDDA venv: {target}")
+    python, is_venv = _hooks_python()
     if not is_venv:
-        print(f"# WARNING: plugin venv missing ({REPO_ROOT / '.venv'}); using {python}. Run `dda install --venv`.",
+        print(f"# WARNING: SDDA venv missing ({venv_python()}); using {python}. Run `dda install --venv`.",
               file=sys.stderr)
     print("# Add to the Hermes profile config.yaml (blocking hooks need first-use approval;")
     print("# gateway/cron need hooks_auto_accept: true). Absolute interpreter path by design (SPEC §6.9).")
@@ -739,7 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparser.set_defaults(func=cmd_hash)
 
     subparser = subparsers.add_parser("install", help="print the Hermes hooks block (optionally create the plugin venv)")
-    subparser.add_argument("--venv", action="store_true", help="create <plugin>/.venv with uv first")
+    subparser.add_argument("--venv", action="store_true", help="create the shared SDDA home venv with uv first")
     subparser.add_argument("--print", action="store_true", help="print only (default)")
     subparser.set_defaults(func=cmd_install)
 

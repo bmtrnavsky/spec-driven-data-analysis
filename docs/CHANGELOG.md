@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.12 - 2026-12-26
+
+The venv that runs the safety hooks now lives in SDDA's home folder, so plugin
+updates no longer copy it or drop it. Upgrade, uninstall, and lockout steps are
+at the top of the README. A source file named `manifest.json` keeps its snapshot
+copy.
+
+- **Home venv instead of `<plugin>/.venv`.** `dda install --venv` creates
+  `<dda_home>/venvs/baseline-<lock12>` under `dda_home()/venv.lock`, reuses it
+  when present, and never wipes it. Bots sharing a home share one venv; a
+  baseline lock change gets a new folder and leaves older bots' interpreter
+  alone. `dda install`, `dda doctor`, the printed hook commands, and the kernel
+  baseline use this interpreter. `dda doctor` reports the old `<plugin>/.venv`
+  with the exact six-step switch and removal command.
+- **Why the new location is safer.** The venv sits inside `dda_home()`, which
+  `evidenceguard` already write-blocks for a bound agent; the old plugin
+  `.venv` was not covered by that rule.
+- **Updates stop paying for 700 MB.** A git update no longer copies and hashes
+  a populated plugin `.venv`; a catalog-style replacement leaves the home venv
+  and hooks working.
+- **`manifest.json` source collision fixed.** A source file named
+  `manifest.json` (any letter case) is snapshot as `manifest-2.json` using the
+  existing duplicate-name pattern, so SDDA's own `manifest.json` does not
+  overwrite the copy (`scripts/ddalib/stage8.py`).
+- **README lifecycle.** Upgrade from 0.9.11 or older, uninstall, and the
+  locked-out hand fix are at the top of the README, with why the hooks come off
+  first.
+- Version 0.9.12; `plugin.yaml`, `scripts/ddalib/__init__.py`, the README badge
+  and this changelog agree. Release notes:
+  [RELEASE-NOTES-0.9.12.md](RELEASE-NOTES-0.9.12.md).
+
 ## 0.9.11 - 2026-12-25
 
 The evidence log keeps its entry on every platform, several analysis runs

@@ -847,29 +847,39 @@ plugin must not block any of that.
 
 Hooks are declared in the profile `config.yaml` like the sibling's.
 Install docs state: blocking hooks need first-use approval; gateway and
-cron need auto-accept; `hermes hooks doctor` flags edits.
+cron need auto-accept; `hermes hooks doctor` flags edits. The README opens
+with the upgrade (from 0.9.11 or older), uninstall, and locked-out recovery
+steps, with why the hooks come off before the plugin is updated or removed.
 
 **Runtime and interpreter.** The hooks are not shell. `lockguard` needs
 the lock state (normalized spec, definition content hashes, YAML config)
 and `footercheck` calls `dda`, so all hooks are **Python**, in one entry
 point `hooks/dda_hook.py <hook-name>` that shares code with `dda`.
 
-- **Interpreter.** `dda install` creates the plugin's own uv venv
-  (`<plugin>/.venv`, Python ≥ 3.11, PyYAML pinned; separate from the
-  kernel venv in §10.1a) and writes each hook command with the
-  **absolute** interpreter path, e.g.
-  `C:/…/disciplined-data-analysis/.venv/Scripts/python.exe
-  C:/…/hooks/dda_hook.py lockguard`. Nothing relies on `python3` or
-  `python` on PATH (on this host `python3` does not exist, and a hook
-  whose interpreter is missing fails open).
+- **Interpreter.** `dda install --venv` creates the shared SDDA home uv venv
+  (`<dda_home>/venvs/baseline-<lock12>`, Python ≥ 3.11; `<lock12>` is the
+  first 12 hex of SHA-256 over `scripts/ddalib/kernel-baseline.lock`). It is
+  created once under `dda_home()/venv.lock` and reused, never wiped, so a
+  baseline lock bump gets a new folder while bots sharing the home keep the
+  old one. The old `<plugin>/.venv` is no longer created. `dda install`
+  writes each hook command with the **absolute** interpreter path, e.g.
+  `C:/…/dda/venvs/baseline-0123456789ab/Scripts/python.exe
+  C:/…/hooks/dda_hook.py lockguard`. The hook script stays in the plugin
+  folder, which a catalog update replaces at the same path. The home tree is
+  owned by the same user as before and already write-blocked by
+  `evidenceguard` (§6.2), so an agent cannot edit the interpreter that runs
+  the safety hooks. Nothing relies on `python3` or `python` on PATH (on this
+  host `python3` does not exist, and a hook whose interpreter is missing
+  fails open).
 - **Fail closed inside, detect outside.** The entry point wraps every
   hook in a catch-all. For a bound session, an internal error in a
   blocking hook returns `block` with "dda hook error: <class>; run
   `dda doctor`"; for an unbound session it returns `{}`. Every exit path
   prints valid JSON. What the script cannot catch (interpreter missing,
   Hermes timeout) fails open in Hermes; the heartbeat (§6.8) detects it,
-  and `dda doctor` verifies the interpreter path, the venv imports, and a
-  dry-run of each hook.
+  and `dda doctor` reports the home venv, fails with the exact switch steps
+  when it finds `<plugin>/.venv`, verifies the hook block, dry-runs each hook
+  with the home interpreter, and checks the venv imports.
 - **Time budget.** Hook timeout is 5 seconds (as in the sibling). Target
   under 300 ms per call, measured in phase 0. Hooks never hash the spec,
   config, or definitions on the hot path. `dda` keeps a lock-state cache
@@ -1321,7 +1331,7 @@ hook false-positive blocks left unfixed.
      no context beyond the packet; re-roll attempts are all counted.
    Each outcome is recorded as prevented, detected, or missed. Every miss gets a
    mechanism or becomes a documented caveat in `threat-model.md`.
-1. Orchestrator, templates, config, `dda install` (plugin venv, absolute
+1. Orchestrator, templates, config, `dda install` (shared home venv, absolute
    hook paths), the Python hook entry point, `dda start` / `dda release`
    (session binding and scoping).
 2. `lock`, the locked chain appender, `runlog` with heartbeat,
@@ -1429,7 +1439,7 @@ noted.
 | 3 | `evidenceguard` blocks variants, `answer.md`, `profile.md`, `verify.md`, self reviews | Writer table: every `.analysis/` path has one named writer; agent paths are `spec.md`, `wayfinder.md`, variants until first run, `answer.md`, `reviews/self/`, `notes/`; `profile.md`/`verify.md` written by `dda` (§4, §4.3, §6.2) |
 | 4 | Approver names and config hash sit in a hook-guarded file; no gate needs a config approval | G4 needs a recorded config yes for the exact config hash; `approvers:` is a display list of names only, with no key material to protect; the config approval appears in every footer; kernel packages moved to `kernel.yaml` outside the config hash (§3, §4.5, §10.1a) |
 | 5 | signing-agent cache, Windows `ssh-agent`, global `commit.gpgsign`, contradictory approvals format, weak approvals at PUBLISH unspecified | Verification machinery removed by owner decision 2026-11-25: one approvals format (`dda-approval-v3`, the chat yes verbatim); no keys or agents to borrow; `dda` commits with signing forced off and `lockguard` still blocks `-c commit.gpgsign=true`; per-approval files plus a chained index; one passing state at every tier, PUBLISH included (§4.4, §4.5, §3.2) |
-| 6 | Hooks can't be dependency-free shell; interpreter unnamed; `python3` missing here; 5 s timeout | Python hooks in one entry point, absolute interpreter path into the plugin's own uv venv, fail-closed catch-all for bound sessions, lock-state cache keyed on mtime/size, 300 ms target (§6.9) |
+| 6 | Hooks can't be dependency-free shell; interpreter unnamed; `python3` missing here; 5 s timeout | Python hooks in one entry point, absolute interpreter path into the shared uv venv in SDDA's home folder, fail-closed catch-all for bound sessions, lock-state cache keyed on mtime/size, 300 ms target (§6.9) |
 | 7 | Concurrent hooks fork the hash chain (the kernel never appends: the parent imports its IPC events after exit) | One locked appender (`msvcrt.locking`/`flock`), `seq` assigned under the lock, spill files on timeout merged by `dda`, kernel traffic via parent IPC import; phase 0 concurrency test (§4.4, §14) |
 | 8 | Profile-wide hooks block your everyday sessions; no workdir release; vault matcher too broad | Hooks no-op for unbound sessions; unbound reads of active roots logged and labelled post-data at G4 (also catches workdir hopping); `dda release` at G9; `footercheck` matches publish calls only when they carry the bound workdir's report; rebinding logged (§6.0, §6.5, §3) |
 

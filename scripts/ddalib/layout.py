@@ -11,7 +11,7 @@ from . import yamlsub
 
 __all__ = [
     "DdaError", "Workdir", "dda_home", "workdir_id", "workdir_matches", "canonical_key",
-    "legacy_canonical_key", "load_config",
+    "legacy_canonical_key", "load_config", "baseline_lock_key", "venv_dir", "venv_python",
     "LAYOUT_DIRS", "TEMPLATES_DIR", "ALIAS_RE", "TIERS", "RUNGS",
 ]
 
@@ -62,6 +62,25 @@ def dda_home() -> Path:
         return Path(os.environ["DDA_HOME"])
     hermes_home = os.environ.get("HERMES_HOME") or str(Path.home() / ".hermes")
     return Path(hermes_home) / "dda"
+
+
+def baseline_lock_key() -> str:
+    """Short key for the pinned baseline lockfile: the venv's package set identity."""
+    lockfile = REPO_ROOT / "scripts" / "ddalib" / "kernel-baseline.lock"
+    try:
+        return hashlib.sha256(lockfile.read_bytes()).hexdigest()[:12]
+    except OSError as exc:
+        raise DdaError(f"kernel baseline lockfile unreadable ({lockfile}): {exc}") from None
+
+
+def venv_dir() -> Path:
+    """Shared home venv, one folder per baseline lock: a lock bump never edits an older bot's venv."""
+    return dda_home() / "venvs" / f"baseline-{baseline_lock_key()}"
+
+
+def venv_python() -> Path:
+    """Interpreter inside the home venv (does not check that it exists)."""
+    return venv_dir() / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
 def canonical_path(path) -> str:

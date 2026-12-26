@@ -4,7 +4,68 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.9.11-orange.svg)](docs/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.12-orange.svg)](docs/CHANGELOG.md)
+
+## Upgrade, uninstall, or fix a lockout
+
+The safety hooks are fail-closed. If the interpreter or hook script they name is
+gone, every tool call in that profile is blocked until the hooks are fixed.
+That is why the hooks come off first in both procedures below.
+
+### Upgrade from 0.9.11 or older
+
+Run these in order, in the profile that has the SDDA hooks:
+
+1. Back up `config.yaml` (for example, copy it to `config.yaml.bak-sdda-upgrade`).
+2. Remove the SDDA hook block from `config.yaml`. The old hooks point at
+   `<plugin>/.venv`. A plugin update can replace that folder, and a missing
+   interpreter makes the fail-closed hooks block every tool, including the tools
+   you would need to finish the upgrade.
+3. Update the plugin: `hermes plugins update spec-driven-data-analysis` (or
+   install it again from the catalog).
+4. Run `dda install --venv` in the plugin folder (or
+   `python scripts/dda.py install --venv`). This creates the shared venv in SDDA's home folder
+   (`<DDA_HOME>/venvs/baseline-<lock>`, by default under `~/.hermes/dda` or
+   `<HERMES_HOME>/dda`), not inside the plugin folder.
+5. Add the new hooks block that `dda install --venv` prints to `config.yaml`.
+   Blocking hooks need first-use approval; gateway and cron need
+   `hooks_auto_accept: true`.
+6. Run `dda doctor`. If it says the old plugin venv is still there
+   (`legacy-plugin-venv`), it prints the exact removal command and the switch
+   steps. If it says baseline packages are missing, run
+   `dda baseline install --yes "<your words>"` once to install the pinned stack
+   into the home venv.
+
+Several profiles can share one SDDA home. The venv is keyed by the pinned
+package list, and `dda install --venv` reuses an existing venv rather than
+wiping it, so updating one bot leaves another bot's interpreter alone.
+
+### Uninstall
+
+1. Back up `config.yaml`.
+2. Remove the SDDA hook block from `config.yaml`. Do this before removing the
+   plugin: fail-closed hooks that name a removed hook script block every tool in
+   that profile.
+3. Remove the plugin: `hermes plugins remove spec-driven-data-analysis`.
+4. Confirm tools work in that profile. `hermes hooks doctor` should list no SDDA
+   hooks. Leave the shared SDDA home venv in place if another profile uses the
+   same SDDA home.
+
+### Locked out: no tool will run
+
+When a fail-closed hook cannot start, the agent in that profile is blocked from
+every tool, including the ones that would fix it. Fix it by hand, outside the
+agent:
+
+1. Open the profile's `config.yaml` in a text editor. Copy it first if you want
+   a backup.
+2. Remove the SDDA `hooks:` block (the `pre_tool_call`, `post_tool_call`, and
+   `pre_llm_call` entries that call `dda_hook.py`).
+3. Reload the profile's Hermes session or gateway so it reads `config.yaml`
+   again. Tools work again.
+4. Repair SDDA from a normal terminal. Run `python scripts/dda.py install --venv`
+   in the plugin folder, replace the hooks block with what it prints, and run
+   `python scripts/dda.py doctor`.
 
 ## What it does
 
