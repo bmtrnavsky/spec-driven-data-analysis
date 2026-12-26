@@ -2,16 +2,54 @@
 
 ## 0.9.11 - 2026-12-25
 
-A Windows-only evidence-log failure no longer loses an entry when another
-writer holds the lock sidecar.
+The evidence log keeps its entry on every platform, several analysis runs
+can share one machine, and a folder reached through a link keeps one
+identity.
 
 - **Windows lock-open retries as busy.** `FileLock.__enter__` opened
   `<file>.lock` before its retry loop; on Windows a `PermissionError` from
   that open escaped `append()` and skipped the spill path, so the record was
   lost. Windows now retries the open until the shared deadline and then
   raises `ChainBusy`, letting `append(spill_on_busy=True)` write
-  `<file>.spill/` for `dda` to merge. POSIX behavior is unchanged
+  `<file>.spill/` for `dda` to merge (`scripts/ddalib/chain.py`).
+- **Mac and Linux log locking is fixed.** On POSIX the holder unlinks the
+  sidecar while the lock is still held. A waiter confirms the locked file is
+  still the file at the lock path, and reopens it if it was replaced, so a
+  later writer cannot take a second lock on the new file
   (`scripts/ddalib/chain.py`).
+- **Several analysis runs can go at once.** Each kernel run holds its own
+  lock file under `DDA_HOME/kernel-runs`. A baseline install refuses while
+  any run lock is active, and a run refuses while an install holds
+  `kernel-install.lock`. A crashed process releases its OS lock, and stale
+  lock files are ignored and cleaned when probed
+  (`scripts/ddalib/kernel.py`).
+- **A folder reached through a link counts as the same folder.** A symlink,
+  `/var` vs `/private/var`, or a Windows short name gives one workdir id and
+  one chain path. Locks, heads mirrors, and id-keyed records written under
+  the old spelling stay matched (`scripts/ddalib/layout.py`,
+  `scripts/ddalib/binding.py`, `scripts/ddalib/chain.py`,
+  `scripts/ddalib/hooks.py`, `scripts/ddalib/ledger.py`).
+- **Mac and Linux snapshot paths keep their letter case.**
+  `stage8.do_verify` and `gates8.gate_g7` use the real-case snapshot path
+  as the overlay value, while the lookup key stays lower-case for the
+  child, so a snapshot stored under a mixed-case folder is found.
+- **Verify always removes its temp folder.** `dda verify` removes its temp
+  folder in a `finally` block on every exit, including when a replay
+  crashes.
+- **Behavior change: case-colliding source files are refused.** `dda
+  profile` scans every locked alias source and refuses, naming both paths,
+  when two sources differ only by letter case. `dda verify` refuses an
+  existing profile with the same collision, across aliases too, before
+  building the overlay. Rename one source and re-run `dda profile`.
+- **Readability refactor.** Locals and helpers have clearer names, comments
+  and docstrings state the reason for a guard, four large functions
+  (`ledger.exposure`, `footer.check`, `stage8.do_verify`, `kernel.do_run`)
+  are split into named helpers, and unused imports, locals, and functions
+  are removed. Characterization tests cover the split behavior, and premise
+  records were re-certified.
+- **CI runs on Windows, macOS, and Linux.** GitHub Actions runs
+  `python scripts/test.py check`, `python scripts/test.py fast`, and
+  `python redteam/run.py` on all three systems.
 - **New Windows lock tests** (`tests/test_filelock_win.py`): permanent and
   transient open errors, no-spill `ChainBusy`, the POSIX no-retry path, and
   an 8-process x 200-entry concurrency run.
