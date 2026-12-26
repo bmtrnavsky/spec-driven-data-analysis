@@ -7,7 +7,7 @@ The design, the full gate table, and the reasoning behind each rule live in
 
 ## Build state
 
-Current build: `0.9.11` (`python scripts/dda.py version`). All ten
+Current build: `0.9.12` (`python scripts/dda.py version`). All ten
 build phases (SPEC §14) are implemented; anything else fails closed.
 
 | Phase | Scope | State |

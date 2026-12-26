@@ -299,14 +299,14 @@ def _snapshot_alias(workdir: Workdir, alias: str, locator: dict, asof: str, snap
     snapshot_dir.mkdir(parents=True, exist_ok=True)
     alias_profile["snapshot_dir"] = f"derived/snapshots/{alias}@{asof}"
     combined_hash = hashlib.sha256()
-    used_names: set[str] = set()
+    used_names: set[str] = {"manifest.json"}  # the profile manifest written below owns this name
     for source_path in files:
         snapshot_name = source_path.name
         suffix_num = 1
-        while snapshot_name in used_names:
+        while snapshot_name.lower() in used_names:
             suffix_num += 1
             snapshot_name = f"{source_path.stem}-{suffix_num}{source_path.suffix}"
-        used_names.add(snapshot_name)
+        used_names.add(snapshot_name.lower())
         dest_path = snapshot_dir / snapshot_name
         try:
             data = source_path.read_bytes()

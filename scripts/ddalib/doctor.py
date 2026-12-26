@@ -12,11 +12,12 @@ agent, or git-signing config to check and nothing to downgrade.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from .layout import REPO_ROOT, DdaError, Workdir, dda_home
+from .layout import REPO_ROOT, DdaError, Workdir, dda_home, venv_dir, venv_python
 
 BLOCKING_HOOKS = ("lockguard", "evidenceguard", "rawguard", "defguard", "footercheck")
 
@@ -32,8 +33,19 @@ def _check(status: str, name: str, detail: str = "") -> dict:
 
 # ---------- runtime checks (§6.9) ----------
 
+def legacy_venv_switch_steps(legacy: Path) -> str:
+    """Exact hand-switch from the old plugin-folder venv to the shared home venv."""
+    remove_cmd = (f'Remove-Item -LiteralPath "{legacy}" -Recurse -Force' if os.name == "nt"
+                  else f'rm -rf "{legacy}"')
+    return (f"old plugin venv found at {legacy} (left over from the old install). To switch: "
+            "1) back up the profile config.yaml; 2) remove the SDDA hook block from config.yaml "
+            "(fail-closed hooks block every tool when this interpreter is gone); "
+            f"3) run `dda install --venv` (creates {venv_dir()}); 4) add the hooks block it prints to config.yaml; "
+            f"5) run `dda doctor`; 6) delete the old folder: {remove_cmd}")
+
+
 def interpreter_checks() -> list[dict]:
-    """Returns health checks for the interpreter path, Python version, and ddalib imports."""
+    """Returns health checks for the interpreter path, Python version, ddalib imports, and venv location."""
     checks = []
     interpreter_path = Path(sys.executable)
     if interpreter_path.is_file() and sys.version_info >= (3, 11):
@@ -41,6 +53,13 @@ def interpreter_checks() -> list[dict]:
                              f"{interpreter_path} (Python {sys.version_info.major}.{sys.version_info.minor})"))
     else:
         checks.append(_check("fail", "interpreter", f"{sys.executable}: missing or Python < 3.11"))
+    if venv_python().is_file():
+        checks.append(_check("pass", "venv-home", venv_python().as_posix()))
+    else:
+        checks.append(_check("warn", "venv-home", f"missing {venv_python().as_posix()}; run `dda install --venv`"))
+    legacy = REPO_ROOT / ".venv"
+    if legacy.exists():
+        checks.append(_check("fail", "legacy-plugin-venv", legacy_venv_switch_steps(legacy)))
     try:
         import ddalib.chain  # noqa: F401
         import ddalib.hookentry  # noqa: F401
@@ -61,8 +80,9 @@ def hook_entry_checks() -> list[dict]:
     else:
         return [_check("fail", "hook-entry-present", f"{hook_entry_path} missing")]
     try:
-        from .cli import hooks_yaml
-        install_block = hooks_yaml(Path(sys.executable).as_posix())
+        from .cli import _hooks_python, hooks_yaml
+        hooks_python, _is_venv = _hooks_python()
+        install_block = hooks_yaml(hooks_python)
         if hook_entry_path.as_posix() in install_block and all(h in install_block for h in BLOCKING_HOOKS) and "fail_closed" in install_block:
             checks.append(_check("pass", "hook-registration",
                                  "install block names the absolute interpreter, the entry point, and every hook"))
@@ -70,6 +90,7 @@ def hook_entry_checks() -> list[dict]:
             checks.append(_check("fail", "hook-registration", "`dda install` block is incomplete"))
     except Exception as exc:
         checks.append(_check("fail", "hook-registration", f"{type(exc).__name__}: {exc}"))
+        hooks_python = Path(sys.executable).as_posix()
     for hook_name in (*BLOCKING_HOOKS, "runlog", "driftnudge"):
         try:
             # A well-formed UNBOUND payload: a healthy hook answers {} rc 0
@@ -79,7 +100,7 @@ def hook_entry_checks() -> list[dict]:
             probe_payload = json.dumps({"hook_event_name": "pre_tool_call", "tool_name": "read_file",
                                         "tool_input": {"path": "dda-doctor-dry-run"},
                                         "session_id": "dda-doctor-dry-run-unbound", "extra": {}})
-            dry_run_result = subprocess.run([sys.executable, "-I", "-S", str(hook_entry_path), hook_name], input=probe_payload,
+            dry_run_result = subprocess.run([hooks_python, "-I", "-S", str(hook_entry_path), hook_name], input=probe_payload,
                                             capture_output=True, text=True, timeout=30)
             response_json = json.loads(dry_run_result.stdout)
             if not isinstance(response_json, dict):
