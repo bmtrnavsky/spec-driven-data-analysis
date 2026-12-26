@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.11 - 2026-12-25
+
+A Windows-only evidence-log failure no longer loses an entry when another
+writer holds the lock sidecar.
+
+- **Windows lock-open retries as busy.** `FileLock.__enter__` opened
+  `<file>.lock` before its retry loop; on Windows a `PermissionError` from
+  that open escaped `append()` and skipped the spill path, so the record was
+  lost. Windows now retries the open until the shared deadline and then
+  raises `ChainBusy`, letting `append(spill_on_busy=True)` write
+  `<file>.spill/` for `dda` to merge. POSIX behavior is unchanged
+  (`scripts/ddalib/chain.py`).
+- **New Windows lock tests** (`tests/test_filelock_win.py`): permanent and
+  transient open errors, no-spill `ChainBusy`, the POSIX no-retry path, and
+  an 8-process x 200-entry concurrency run.
+- Version 0.9.11; `plugin.yaml`, `scripts/ddalib/__init__.py`, the README
+  badge and this changelog agree. Release notes:
+  [RELEASE-NOTES-0.9.11.md](RELEASE-NOTES-0.9.11.md).
+
 ## 0.9.10 - 2026-12-20
 
 A run now stops once. `dda plan` puts the spec, the metric definitions, the

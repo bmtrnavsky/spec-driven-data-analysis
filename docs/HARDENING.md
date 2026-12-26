@@ -7,7 +7,7 @@ The design, the full gate table, and the reasoning behind each rule live in
 
 ## Build state
 
-Current build: `0.9.1-phase9` (`python scripts/dda.py version`). All ten
+Current build: `0.9.11` (`python scripts/dda.py version`). All ten
 build phases (SPEC §14) are implemented; anything else fails closed.
 
 | Phase | Scope | State |
@@ -23,8 +23,8 @@ build phases (SPEC §14) are implemented; anything else fails closed.
 | 8 | `profile` / `verify`, gates G2, G5, G7 | built |
 | 9 | `correct`, `evals` | built |
 
-Last verification (commit `ebe5274`, 2026-11-02): fast tier 322 tests
-green, premise check FRESH, `redteam/run.py` GREEN (94 prevented, 30
+Verification at `0.9.1-phase9` (commit `ebe5274`, 2026-11-02): fast tier 322
+tests green, premise check FRESH, `redteam/run.py` GREEN (94 prevented, 30
 detected, 1 documented environmental miss: no hermes-agent checkout on
 this host), `dda verify-chain` reports `chains: ok`.
 
