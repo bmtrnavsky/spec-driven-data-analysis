@@ -53,7 +53,19 @@ class FileLock:
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self.timeout
-        lock_file = open(self.path, "a+b")
+        if os.name == "nt":
+            # Windows can refuse this open while another writer unlinks the
+            # sidecar; treat it as busy until the shared deadline.
+            while True:
+                try:
+                    lock_file = open(self.path, "a+b")
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise ChainBusy(f"evidence log busy: {self.path}") from None
+                    time.sleep(0.002 + random.random() * 0.008)
+        else:
+            lock_file = open(self.path, "a+b")
         reopen_count = 0
         while True:
             try:
