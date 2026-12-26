@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.9.9-orange.svg)](docs/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.11-orange.svg)](docs/CHANGELOG.md)
 
 ## What it does
 
@@ -102,7 +102,7 @@ without a recorded yes, data reads around the runner, and any chart without a
 path back to a locked spec and a recorded yes.
 
 Each refusal is tested, not asserted: `python scripts/test.py fast` (product
-tier), `python scripts/test.py full` (425 tests), `python redteam/run.py`
+tier), `python scripts/test.py full` (the whole suite), `python redteam/run.py`
 (GREEN means every prevention held), `python -m tests.revert validate --matrix`
 (probe certifications). Full pipeline, checkpoint table, and the reasoning
 behind each rule: [SPEC.md](SPEC.md).
