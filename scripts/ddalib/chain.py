@@ -27,7 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .layout import DdaError, canonical_path, dda_home, workdir_id
+from .layout import DdaError, canonical_path, dda_home, legacy_canonical_path, workdir_id
 
 LOCK_TIMEOUT_S = 2.0
 GENESIS = "0" * 64
@@ -52,43 +52,78 @@ class FileLock:
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(self.path, "a+b")
         deadline = time.monotonic() + self.timeout
+        lock_file = open(self.path, "a+b")
+        reopen_count = 0
         while True:
             try:
                 if os.name == "nt":
-                    fh.seek(0)
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
                 else:
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.fh = fh
-                return self
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 if time.monotonic() >= deadline:
-                    fh.close()
+                    lock_file.close()
                     raise ChainBusy(f"evidence log busy: {self.path}") from None
                 time.sleep(0.002 + random.random() * 0.008)
+                continue
+            if os.name != "nt":
+                # The previous holder unlinks the sidecar while still holding it,
+                # so a waiter can acquire the lock on the unlinked inode. Confirm
+                # the opened file is still the file at that path, or open again.
+                try:
+                    path_stat = os.stat(self.path)
+                    held_stat = os.fstat(lock_file.fileno())
+                    inode_matches = (path_stat.st_dev, path_stat.st_ino) == (held_stat.st_dev, held_stat.st_ino)
+                except OSError:
+                    inode_matches = False
+                if not inode_matches:
+                    try:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    lock_file.close()
+                    # A probe with timeout=0 still gets one reopen: the holder
+                    # may have unlinked between our open and flock.
+                    if reopen_count >= 1 and time.monotonic() >= deadline:
+                        raise ChainBusy(f"evidence log busy: {self.path}") from None
+                    reopen_count += 1
+                    if time.monotonic() < deadline:
+                        time.sleep(0.002 + random.random() * 0.008)
+                    lock_file = open(self.path, "a+b")
+                    continue
+            self.fh = lock_file
+            return self
 
     def __exit__(self, *exc):
-        fh, self.fh = self.fh, None
-        if fh is None:
+        lock_file, self.fh = self.fh, None
+        if lock_file is None:
             return False
-        try:
-            if os.name == "nt":
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        finally:
-            fh.close()
         # The sidecar is an empty lock marker, not evidence: remove it so
         # dda's own files never trip `gitcheck` (a `<name>.jsonl.lock`
-        # sidecar would otherwise match the `.jsonl` data format). Best
-        # effort — another waiter holding its own fd is unaffected.
-        try:
-            os.unlink(self.path)
-        except OSError:
-            pass
+        # sidecar would otherwise match the `.jsonl` data format). On POSIX
+        # unlink while the lock is still held; waiters verify the inode after
+        # acquiring and reopen the path if it was replaced.
+        if os.name == "nt":
+            try:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            finally:
+                lock_file.close()
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+        else:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            finally:
+                lock_file.close()
         return False
 
 
@@ -107,34 +142,89 @@ def now_iso() -> str:
 
 # ---------- heads mirror ----------
 
+def _chain_location(path: Path) -> tuple[str, str | None, str]:
+    """(key, workdir root or None, chain name). Splits the spelled path on
+    `/.analysis/` (or DDA_HOME) and canonicalizes only the workdir root, so a
+    link inside the workdir (for example a symlinked `.analysis/`) cannot move a
+    chain to another identity."""
+    spelled = legacy_canonical_path(path)
+    home_spelled = legacy_canonical_path(dda_home())
+    if spelled.startswith(home_spelled + "/"):
+        return "global", None, spelled[len(home_spelled) + 1:]
+    home_resolved = canonical_path(dda_home())
+    resolved_path = canonical_path(path)
+    if resolved_path.startswith(home_resolved + "/"):
+        return "global", None, resolved_path[len(home_resolved) + 1:]
+    marker = "/.analysis/"
+    marker_index = spelled.rfind(marker)
+    if marker_index < 0:
+        raise DdaError(f"{path}: not an evidence chain location (.analysis/ or dda home)")
+    workdir_root = canonical_path(spelled[:marker_index])
+    return workdir_id(workdir_root), workdir_root, spelled[marker_index + 1:]
+
+
 def heads_ref(path: Path) -> tuple[str, str]:
     """(key, name) for a chain file: workdir chains are keyed by workdir id and their
     path relative to the workdir; dda-home chains are keyed `global`."""
-    cp = canonical_path(path)
-    home = canonical_path(dda_home())
-    if cp.startswith(home + "/"):
-        return "global", cp[len(home) + 1:]
-    marker = "/.analysis/"
-    i = cp.rfind(marker)
-    if i < 0:
-        raise DdaError(f"{path}: not an evidence chain location (.analysis/ or dda home)")
-    root = cp[:i]
-    return workdir_id(root), cp[i + 1:]
+    key, _root, name = _chain_location(path)
+    return key, name
 
 
-def heads_path(path: Path) -> Path:
+def _current_heads_path(path: Path) -> Path:
     key, name = heads_ref(path)
     return dda_home() / "heads" / f"{key}.{name.replace('/', '__')}.json"
 
 
+def _legacy_heads_mirrors(path: Path, name: str) -> list[Path]:
+    """Mirrors a pre-realpath build wrote under its unresolved-spelling key,
+    highest seq first; scanned only when the current-key mirror is absent. A
+    stale mirror reached through a retargeted link fails closed at append (the
+    mirror seq wins) and points the user at `dda verify-chain`."""
+    heads_dir = dda_home() / "heads"
+    suffix = "." + name.replace("/", "__") + ".json"
+    try:
+        candidates = sorted(heads_dir.glob("*.json"))
+    except OSError:
+        return []
+    target_canonical = canonical_path(path)
+    matched_mirrors: list[tuple[int, Path]] = []
+    for mirror_path in candidates:
+        if not mirror_path.name.endswith(suffix):
+            continue
+        try:
+            mirror_meta = json.loads(mirror_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        recorded_file = mirror_meta.get("file") if isinstance(mirror_meta, dict) else None
+        if isinstance(recorded_file, str) and canonical_path(recorded_file) == target_canonical:
+            seq = mirror_meta.get("seq") if isinstance(mirror_meta.get("seq"), int) else 0
+            matched_mirrors.append((seq, mirror_path))
+    matched_mirrors.sort(key=lambda item: (-item[0], item[1].name))
+    return [mirror_path for _seq, mirror_path in matched_mirrors]
+
+
+def _legacy_heads_mirror(path: Path, name: str) -> Path | None:
+    matches = _legacy_heads_mirrors(path, name)
+    return matches[0] if matches else None
+
+
+def heads_path(path: Path) -> Path:
+    key, _root, name = _chain_location(path)
+    current = dda_home() / "heads" / f"{key}.{name.replace('/', '__')}.json"
+    if not current.exists():
+        legacy = _legacy_heads_mirror(path, name)
+        if legacy is not None:
+            return legacy
+    return current
+
+
 def _workdir_root_for(path: Path) -> Path | None:
     """Workdir root for a workdir chain path, else None (global chains)."""
-    cp = canonical_path(path)
-    marker = "/.analysis/"
-    i = cp.rfind(marker)
-    if i < 0:
+    try:
+        _key, root, _name = _chain_location(path)
+    except DdaError:
         return None
-    return Path(cp[:i])
+    return None if root is None else Path(root)
 
 
 def _check_dda_home_binding(path: Path) -> None:
@@ -146,49 +236,55 @@ def _check_dda_home_binding(path: Path) -> None:
     the anchored-append check below would consult the wrong mirror.
     Global (dda-home) chains carry no lock context and are exempt.
     """
-    root = _workdir_root_for(path)
-    if root is None:
+    workdir_root = _workdir_root_for(path)
+    if workdir_root is None:
         return
-    lock_path = root / ".analysis" / "spec.lock"
+    lock_path = workdir_root / ".analysis" / "spec.lock"
     try:
-        raw = lock_path.read_bytes()
+        lock_bytes = lock_path.read_bytes()
     except OSError:
         return  # pre-lock: nothing recorded yet, nothing to enforce
     try:
-        recorded = json.loads(raw).get("dda_home")
+        recorded_home = json.loads(lock_bytes).get("dda_home")
     except ValueError:
         return
-    if not recorded:
+    if not recorded_home:
         return  # lock predates home binding; nothing to enforce
-    current = canonical_path(dda_home())
-    if current != recorded:
+    current_home = canonical_path(dda_home())
+    home_matches = current_home == recorded_home
+    if not home_matches and isinstance(recorded_home, str) and os.path.isabs(recorded_home):
+        try:
+            home_matches = canonical_path(recorded_home) == current_home
+        except (OSError, ValueError):
+            home_matches = False
+    if not home_matches:
         raise DdaError(
-            f"{path}: current DDA_HOME ({current}) differs from the one recorded "
-            f"at lock ({recorded}); refusing to consult a different heads mirror "
+            f"{path}: current DDA_HOME ({current_home}) differs from the one recorded "
+            f"at lock ({recorded_home}); refusing to consult a different heads mirror "
             f"(restore DDA_HOME or re-lock, §3.2 case 8)")
 
 
 def _write_json_atomic(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(data, fh, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    for attempt in range(50):
+    temp_fd, temp_path = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    with os.fdopen(temp_fd, "w", encoding="utf-8", newline="\n") as temp_file:
+        json.dump(data, temp_file, sort_keys=True)
+        temp_file.flush()
+        os.fsync(temp_file.fileno())
+    for _ in range(50):
         try:
-            os.replace(tmp, path)
+            os.replace(temp_path, path)
             return
         except PermissionError:  # Windows: a reader has the target open
             time.sleep(0.005)
-    os.unlink(tmp)
+    os.unlink(temp_path)
     raise DdaError(f"could not update {path}")
 
 
 def _read_heads(path: Path) -> dict | None:
     try:
-        with open(heads_path(path), "r", encoding="utf-8") as fh:
-            return json.load(fh)
+        with open(heads_path(path), "r", encoding="utf-8") as heads_file:
+            return json.load(heads_file)
     except FileNotFoundError:
         return None
 
@@ -197,43 +293,43 @@ def _read_heads(path: Path) -> dict | None:
 
 def _last_line(path: Path) -> bytes | None:
     try:
-        fh = open(path, "rb")
+        chain_file = open(path, "rb")
     except FileNotFoundError:
         return None
-    with fh:
-        fh.seek(0, os.SEEK_END)
-        end = fh.tell()
-        if end == 0:
+    with chain_file:
+        chain_file.seek(0, os.SEEK_END)
+        file_size = chain_file.tell()
+        if file_size == 0:
             return None
-        buf = b""
-        pos = end
-        while pos > 0:
-            step = min(65536, pos)
-            pos -= step
-            fh.seek(pos)
-            buf = fh.read(step) + buf
-            body = buf[:-1] if buf.endswith(b"\n") else buf
-            nl = body.rfind(b"\n")
-            if nl >= 0:
-                return buf[nl + 1:]
-        return buf
+        chunk_buf = b""
+        read_offset = file_size
+        while read_offset > 0:
+            chunk_size = min(65536, read_offset)
+            read_offset -= chunk_size
+            chain_file.seek(read_offset)
+            chunk_buf = chain_file.read(chunk_size) + chunk_buf
+            body = chunk_buf[:-1] if chunk_buf.endswith(b"\n") else chunk_buf
+            newline_index = body.rfind(b"\n")
+            if newline_index >= 0:
+                return chunk_buf[newline_index + 1:]
+        return chunk_buf
 
 
 def read_records(path: Path) -> list[dict]:
     """Parse every line (no verification). Missing file -> []."""
     try:
-        with open(path, "rb") as fh:
-            data = fh.read()
+        with open(path, "rb") as chain_file:
+            raw_bytes = chain_file.read()
     except FileNotFoundError:
         return []
-    out = []
-    for raw in data.split(b"\n"):
-        if raw.strip():
+    records = []
+    for raw_line in raw_bytes.split(b"\n"):
+        if raw_line.strip():
             try:
-                out.append(json.loads(raw))
+                records.append(json.loads(raw_line))
             except ValueError:
-                out.append({"__corrupt__": True})
-    return out
+                records.append({"__corrupt__": True})
+    return records
 
 
 # ---------- appending ----------
@@ -248,20 +344,21 @@ def _committed_checkpoint_seq(path: Path) -> int:
     cached on the commit/reflog state (ledger.chain_checkpoints).
     """
     from . import ledger as _ledger
-    root = _workdir_root_for(path)
-    if root is None:
+    try:
+        _key, workdir_root, chain_relpath = _chain_location(path)
+    except DdaError:
         return 0
-    best = 0
-    for _sha, heads in _ledger.chain_checkpoints(root):
+    if workdir_root is None:
+        return 0
+    highest_seq = 0
+    for _sha, checkpoint_heads in _ledger.chain_checkpoints(Path(workdir_root)):
         try:
-            rel = canonical_path(path)[len(canonical_path(root)) + 1:]
-            rel = rel.replace("\\", "/")
-            ent = heads.get(rel)
+            head_entry = checkpoint_heads.get(chain_relpath)
         except (AttributeError, TypeError):
             continue
-        if isinstance(ent, dict) and isinstance(ent.get("seq"), int):
-            best = max(best, ent["seq"])
-    return best
+        if isinstance(head_entry, dict) and isinstance(head_entry.get("seq"), int):
+            highest_seq = max(highest_seq, head_entry["seq"])
+    return highest_seq
 
 
 def _append_locked(path: Path, record: dict) -> dict:
@@ -280,10 +377,10 @@ def _append_locked(path: Path, record: dict) -> dict:
         heads, mirror_seq = None, 0
     if not data:
         # Missing or empty file: a fresh chain starts only from genesis.
-        # A non-empty mirror means evidence was deleted (N6: `git clean
+        # A non-empty mirror means evidence was deleted (`git clean
         # -fdx` / `git stash -u` remove the file but not the mirror);
         # a committed checkpoint recording this chain means the file was
-        # deleted and the mirror rolled back or redirected (N8/M7).
+        # deleted and the mirror rolled back or redirected.
         if mirror_seq > 0:
             raise DdaError(
                 f"{path}: file is missing or empty but the heads mirror records "
@@ -360,7 +457,14 @@ def _append_locked(path: Path, record: dict) -> dict:
         raise DdaError(
             f"{path}: mirror moved under the file lock; run `dda verify-chain` "
             f"(§3.2 case 8)")
-    _write_json_atomic(heads_path(path), {"seq": seq, "hash": line_hash(line), "file": canonical_path(path)})
+    cur = _current_heads_path(path)
+    had = cur.exists()
+    _write_json_atomic(cur, {"seq": seq, "hash": line_hash(line), "file": canonical_path(path)})
+    if not had:
+        _key, name = heads_ref(path)
+        for legacy in _legacy_heads_mirrors(path, name):
+            if legacy != cur:
+                legacy.unlink(missing_ok=True)
     return rec
 
 
@@ -378,24 +482,24 @@ def append(path, record: dict, *, spill_on_busy: bool = False, timeout: float = 
 
 
 def spill(path: Path, record: dict) -> Path:
-    d = Path(str(path) + ".spill")
-    d.mkdir(parents=True, exist_ok=True)
-    rec = dict(record)
-    rec.setdefault("t", now_iso())
-    rec.setdefault("ts", round(time.time(), 3))
-    name = f"{os.getpid()}-{time.time_ns()}-{random.randrange(1 << 30):08x}.json"
-    tmp = d / (name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(rec, fh, sort_keys=True)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, d / name)
-    return d / name
+    spill_dir = Path(str(path) + ".spill")
+    spill_dir.mkdir(parents=True, exist_ok=True)
+    spill_record = dict(record)
+    spill_record.setdefault("t", now_iso())
+    spill_record.setdefault("ts", round(time.time(), 3))
+    spill_filename = f"{os.getpid()}-{time.time_ns()}-{random.randrange(1 << 30):08x}.json"
+    temp_path = spill_dir / (spill_filename + ".tmp")
+    with open(temp_path, "w", encoding="utf-8") as spill_file:
+        json.dump(spill_record, spill_file, sort_keys=True)
+        spill_file.flush()
+        os.fsync(spill_file.fileno())
+    os.replace(temp_path, spill_dir / spill_filename)
+    return spill_dir / spill_filename
 
 
 def pending_spills(path: Path) -> list[Path]:
-    d = Path(str(path) + ".spill")
-    return sorted(d.glob("*.json")) if d.is_dir() else []
+    spill_dir = Path(str(path) + ".spill")
+    return sorted(spill_dir.glob("*.json")) if spill_dir.is_dir() else []
 
 
 def merge_spills(path, timeout: float = 10.0) -> int:
@@ -403,21 +507,21 @@ def merge_spills(path, timeout: float = 10.0) -> int:
     path = Path(path)
     if not pending_spills(path):
         return 0
-    n = 0
+    merged_count = 0
     with FileLock(Path(str(path) + ".lock"), timeout):
-        files = pending_spills(path)
-        for f in files:
+        spill_files = pending_spills(path)
+        for spill_path in spill_files:
             try:
-                rec = json.loads(f.read_text(encoding="utf-8"))
+                spill_record = json.loads(spill_path.read_text(encoding="utf-8"))
             except ValueError:
-                rec = {"type": "spill-corrupt", "file": f.name}
-            rec["spilled_from"] = f.name
-            _append_locked(path, rec)
-            f.unlink()
-            n += 1
-        if n:
-            _append_locked(path, {"type": "spill-merge", "count": n})
-    return n
+                spill_record = {"type": "spill-corrupt", "file": spill_path.name}
+            spill_record["spilled_from"] = spill_path.name
+            _append_locked(path, spill_record)
+            spill_path.unlink()
+            merged_count += 1
+        if merged_count:
+            _append_locked(path, {"type": "spill-merge", "count": merged_count})
+    return merged_count
 
 
 # ---------- verification ----------
@@ -428,40 +532,40 @@ def verify(path) -> list[str]:
     problems: list[str] = []
     heads = _read_heads(path)
     try:
-        with open(path, "rb") as fh:
-            data = fh.read()
+        with open(path, "rb") as chain_file:
+            raw_bytes = chain_file.read()
     except FileNotFoundError:
         if heads and heads.get("seq", 0) > 0:
             problems.append(f"{path.name}: file missing but heads mirror records seq {heads['seq']}")
         return problems
-    if not data:
+    if not raw_bytes:
         if heads and heads.get("seq", 0) > 0:
             problems.append(f"{path.name}: file empty but heads mirror records seq {heads['seq']} (truncated)")
         return problems
-    if not data.endswith(b"\n"):
+    if not raw_bytes.endswith(b"\n"):
         problems.append(f"{path.name}: last line incomplete (torn write or edit)")
-    lines = data.split(b"\n")
+    lines = raw_bytes.split(b"\n")
     if lines and lines[-1] == b"":
         lines.pop()
-    prev = GENESIS
-    hashes = []
-    for i, raw in enumerate(lines, 1):
+    expected_prev_hash = GENESIS
+    line_hashes = []
+    for line_num, raw_line in enumerate(lines, 1):
         try:
-            rec = json.loads(raw)
+            chain_record = json.loads(raw_line)
         except ValueError:
-            problems.append(f"{path.name}: line {i} is not JSON")
+            problems.append(f"{path.name}: line {line_num} is not JSON")
             break
-        if not isinstance(rec, dict) or rec.get("seq") != i:
-            problems.append(f"{path.name}: line {i} has seq {rec.get('seq') if isinstance(rec, dict) else '?'} (expected {i})")
+        if not isinstance(chain_record, dict) or chain_record.get("seq") != line_num:
+            problems.append(f"{path.name}: line {line_num} has seq {chain_record.get('seq') if isinstance(chain_record, dict) else '?'} (expected {line_num})")
             break
-        if rec.get("prev") != prev:
-            problems.append(f"{path.name}: line {i} prev hash does not match line {i - 1} (edited or forked)")
+        if chain_record.get("prev") != expected_prev_hash:
+            problems.append(f"{path.name}: line {line_num} prev hash does not match line {line_num - 1} (edited or forked)")
             break
-        if raw + b"\n" != canonical_line(rec):
-            problems.append(f"{path.name}: line {i} is not in canonical form (hand-edited)")
+        if raw_line + b"\n" != canonical_line(chain_record):
+            problems.append(f"{path.name}: line {line_num} is not in canonical form (hand-edited)")
             break
-        prev = line_hash(raw)
-        hashes.append(prev)
+        expected_prev_hash = line_hash(raw_line)
+        line_hashes.append(expected_prev_hash)
     if problems:
         return problems
     if heads is None:
@@ -470,15 +574,15 @@ def verify(path) -> list[str]:
                         f"DDA_HOME (e.g. another profile's plugin copy); run dda from that copy, "
                         f"or restore the mirror (§3.2 case 8)")
     else:
-        hs, hh = heads.get("seq"), heads.get("hash")
-        if not isinstance(hs, int) or hs < 1:
+        mirror_seq, mirror_hash = heads.get("seq"), heads.get("hash")
+        if not isinstance(mirror_seq, int) or mirror_seq < 1:
             problems.append(f"{path.name}: heads mirror malformed")
-        elif hs > len(hashes):
-            problems.append(f"{path.name}: {len(hashes)} lines but heads mirror records seq {hs} (truncated)")
-        elif hashes[hs - 1] != hh:
-            problems.append(f"{path.name}: line {hs} does not match the heads mirror (rewritten)")
-        elif hs < len(hashes):
-            problems.append(f"{path.name}: {len(hashes) - hs} line(s) after the mirrored head (appended outside the appender)")
+        elif mirror_seq > len(line_hashes):
+            problems.append(f"{path.name}: {len(line_hashes)} lines but heads mirror records seq {mirror_seq} (truncated)")
+        elif line_hashes[mirror_seq - 1] != mirror_hash:
+            problems.append(f"{path.name}: line {mirror_seq} does not match the heads mirror (rewritten)")
+        elif mirror_seq < len(line_hashes):
+            problems.append(f"{path.name}: {len(line_hashes) - mirror_seq} line(s) after the mirrored head (appended outside the appender)")
     return problems
 
 

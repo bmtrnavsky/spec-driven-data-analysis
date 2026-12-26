@@ -17,74 +17,80 @@ _DRIVE_RE = re.compile(r"^[a-z]:/")
 _TOKEN_SPLIT = re.compile(r"[\s'\"`=(),;|&<>\[\]{}]+")
 
 
-def string_leaves(obj, limit: int = 2000) -> list[str]:
+def string_leaves(payload, limit: int = 2000) -> list[str]:
     """Every string value (not key) in a JSON-like structure, depth-first."""
-    out: list[str] = []
-    stack = [obj]
-    while stack and len(out) < limit:
-        cur = stack.pop()
-        if isinstance(cur, str):
-            out.append(cur)
-        elif isinstance(cur, dict):
-            stack.extend(reversed(list(cur.values())))
-        elif isinstance(cur, (list, tuple)):
-            stack.extend(reversed(cur))
-    return out
+    leaves: list[str] = []
+    stack = [payload]
+    while stack and len(leaves) < limit:
+        current = stack.pop()
+        if isinstance(current, str):
+            leaves.append(current)
+        elif isinstance(current, dict):
+            stack.extend(reversed(list(current.values())))
+        elif isinstance(current, (list, tuple)):
+            stack.extend(reversed(current))
+    return leaves
 
 
-def norm_text(s: str) -> str:
+_FILE_URI_RE = re.compile(r"(?i)^file://(/(?=[a-z]:/))?")
+
+
+def norm_text(text: str) -> str:
     """Lower-case, forward slashes, file:// prefixes reduced to the path."""
-    s = s.replace("\\\\", "/").replace("\\", "/").lower()
-    s = re.sub(r"file:/{2,3}", "", s)
-    return s
+    text = text.replace("\\\\", "/").replace("\\", "/").lower()
+    text = _FILE_URI_RE.sub("", text)
+    return text
 
 
-def canon(p: str, cwd: str | None = None) -> str | None:
+def canon(path: str, cwd: str | None = None) -> str | None:
     """Canonical absolute path text (lower, forward slashes) or None if `p` is not path-like."""
     try:
-        p = os.fspath(p)  # Path objects reach here from the kernel bootstrap
+        path = os.fspath(path)  # Path objects reach here from the kernel bootstrap
     except TypeError:
         return None
-    if not isinstance(p, str) or not p or len(p) > 1024 or "\n" in p or "\x00" in p:
+    if not isinstance(path, str) or not path or len(path) > 1024 or "\n" in path or "\x00" in path:
         return None
-    p = norm_text(p.strip())
-    m = _MSYS_RE.match(p)
-    if m:
-        p = f"{m.group(1)}:/" + p[3:]
-    if not (_DRIVE_RE.match(p) or p.startswith("/")):
+    path = path.strip().replace("\\\\", "/").replace("\\", "/")
+    path = _FILE_URI_RE.sub("", path)
+    lowered = path.lower()
+    msys_match = _MSYS_RE.match(lowered)
+    if msys_match:
+        path = f"{msys_match.group(1)}:/" + path[3:]
+        lowered = path.lower()
+    if not (_DRIVE_RE.match(lowered) or path.startswith("/")):
         if not cwd:
             return None
-        base = canon(cwd)
-        if not base:
+        cwd_canonical = canon(cwd)
+        if not cwd_canonical:
             return None
-        p = base.rstrip("/") + "/" + p
+        path = cwd_canonical.rstrip("/") + "/" + path
     try:
-        p = os.path.realpath(p).replace("\\", "/")
+        path = os.path.realpath(path).replace("\\", "/")
     except (ValueError, OSError):
         return None
-    return p.lower().rstrip("/") or "/"
+    return path.lower().rstrip("/") or "/"
 
 
-def norm_root(p: str) -> str:
-    return canon(p, os.getcwd()) or norm_text(p)
+def norm_root(root_path: str) -> str:
+    return canon(root_path, os.getcwd()) or norm_text(root_path)
 
 
 def path_candidates(texts: list[str], cwd: str | None) -> set[str]:
     """Canonical absolute paths for every path-ish token in `texts` (relative ones joined to cwd)."""
-    out: set[str] = set()
-    for t in texts:
-        whole = canon(t, cwd) if len(t) < 1024 and not any(c in t for c in " \t\n'\"") else None
-        if whole:
-            out.add(whole)
-        for tok in _TOKEN_SPLIT.split(t):
-            if not tok or len(tok) > 1024:
+    candidates: set[str] = set()
+    for text in texts:
+        whole_path = canon(text, cwd) if len(text) < 1024 and not any(c in text for c in " \t\n'\"") else None
+        if whole_path:
+            candidates.add(whole_path)
+        for token in _TOKEN_SPLIT.split(text):
+            if not token or len(token) > 1024:
                 continue
-            if not (("/" in tok) or ("\\" in tok) or "." in tok):
+            if not (("/" in token) or ("\\" in token) or "." in token):
                 continue
-            c = canon(tok, cwd)
-            if c:
-                out.add(c)
-    return out
+            candidate_path = canon(token, cwd)
+            if candidate_path:
+                candidates.add(candidate_path)
+    return candidates
 
 
 def under(path: str, prefix: str) -> bool:
@@ -93,61 +99,39 @@ def under(path: str, prefix: str) -> bool:
 
 def parent_dir(path: str) -> str | None:
     """Canonical parent of a canonical path, or None at the filesystem root."""
-    p = (path or "").rstrip("/")
-    if not p or "/" not in p:
+    trimmed = (path or "").rstrip("/")
+    if not trimmed or "/" not in trimmed:
         return None
-    parent = p.rpartition("/")[0]
+    parent = trimmed.rpartition("/")[0]
     if not parent or parent.endswith(":") or parent in ("/", ""):
         return None
     return parent or None
 
 
-def _boundary_contains(hay: str, needle: str) -> bool:
-    """`needle` occurs in `hay` not followed by a name character (so /data/raw ≠ /data/raw2)."""
+def _boundary_contains(haystack: str, needle: str) -> bool:
+    """`needle` occurs in `haystack` not followed by a name character (so /data/raw ≠ /data/raw2)."""
     if not needle:
         return False
     start = 0
     while True:
-        i = hay.find(needle, start)
-        if i < 0:
+        match_start = haystack.find(needle, start)
+        if match_start < 0:
             return False
-        j = i + len(needle)
-        if j >= len(hay) or not (hay[j].isalnum() or hay[j] in "_-."):
+        match_end = match_start + len(needle)
+        if match_end >= len(haystack) or not (haystack[match_end].isalnum() or haystack[match_end] in "_-."):
             return True
         if needle.endswith("/"):
             return True
-        start = i + 1
-
-
-def _dir_token_contains(hay: str, needle: str) -> bool:
-    """`needle` occurs in `hay` as a complete path token: at most one trailing
-    slash may follow, then a boundary. Longer paths merely passing through the
-    directory (parent/child) do not count — used for the parent-dir rule (§6.1)."""
-    if not needle:
-        return False
-    start = 0
-    while True:
-        i = hay.find(needle, start)
-        if i < 0:
-            return False
-        if i > 0 and (hay[i - 1].isalnum() or hay[i - 1] in "_-."):
-            start = i + 1
-            continue
-        j = i + len(needle)
-        if j < len(hay) and hay[j] == "/":
-            j += 1
-        if j >= len(hay) or not (hay[j].isalnum() or hay[j] in "_-."):
-            return True
-        start = i + 1
+        start = match_start + 1
 
 
 def _path_variants(root: str) -> list[str]:
-    r = norm_root(root)
-    out = [r]
-    m = re.match(r"^([a-z]):/(.*)$", r)
-    if m:
-        out.append(f"/{m.group(1)}/{m.group(2)}")
-    return out
+    normalized_root = norm_root(root)
+    variants = [normalized_root]
+    drive_match = re.match(r"^([a-z]):/(.*)$", normalized_root)
+    if drive_match:
+        variants.append(f"/{drive_match.group(1)}/{drive_match.group(2)}")
+    return variants
 
 
 _B64_TOKEN = re.compile(r"(?<![A-Za-z0-9+/=_\-])([A-Za-z0-9+/_\-]{16,}={0,2})(?![A-Za-z0-9+/=_\-])")
@@ -158,26 +142,26 @@ def decoded_tokens(texts: list[str], limit: int = 50) -> list[str]:
     (§0.1: hooks stop slips; a runtime-built path still gets through to the kernel audit hook)."""
     import base64
     import binascii
-    out: list[str] = []
-    for t in texts:
-        if len(t) > 100_000:
+    decoded: list[str] = []
+    for text in texts:
+        if len(text) > 100_000:
             continue
-        for m in _B64_TOKEN.finditer(t):
-            tok = m.group(1)
-            if tok.isalnum() and (tok.isalpha() or tok.isdigit()):
+        for token_match in _B64_TOKEN.finditer(text):
+            encoded_token = token_match.group(1)
+            if encoded_token.isalnum() and (encoded_token.isalpha() or encoded_token.isdigit()):
                 continue  # plain words / numbers
-            for dec in (base64.b64decode, base64.urlsafe_b64decode):
+            for decoder in (base64.b64decode, base64.urlsafe_b64decode):
                 try:
-                    raw = dec(tok + "=" * (-len(tok) % 4))
-                    txt = raw.decode("utf-8")
+                    decoded_bytes = decoder(encoded_token + "=" * (-len(encoded_token) % 4))
+                    decoded_text = decoded_bytes.decode("utf-8")
                 except (binascii.Error, ValueError, UnicodeDecodeError):
                     continue
-                if txt.isprintable() and ("/" in txt or "\\" in txt or "." in txt):
-                    out.append(txt)
+                if decoded_text.isprintable() and ("/" in decoded_text or "\\" in decoded_text or "." in decoded_text):
+                    decoded.append(decoded_text)
                     break
-            if len(out) >= limit:
-                return out
-    return out
+            if len(decoded) >= limit:
+                return decoded
+    return decoded
 
 
 # Tools that cannot read files: the parent-directory rule never applies to
@@ -238,20 +222,20 @@ class ToolView:
         names = [self.tool]
         calls = self.input.get("calls")
         if isinstance(calls, list):
-            for c in calls:
-                if isinstance(c, dict) and isinstance(c.get("name"), str):
-                    names.append(c["name"])
+            for call in calls:
+                if isinstance(call, dict) and isinstance(call.get("name"), str):
+                    names.append(call["name"])
         if isinstance(self.input.get("name"), str) and self.tool in ("tool_call", "tool_describe"):
             names.append(self.input["name"])
         return names
 
     def target_path(self) -> str | None:
         """Exact target of a file-writing tool (write_file / patch)."""
-        p = self.input.get("path") or self.input.get("file_path")
-        return canon(p, self.cwd) if isinstance(p, str) else None
+        raw_path = self.input.get("path") or self.input.get("file_path")
+        return canon(raw_path, self.cwd) if isinstance(raw_path, str) else None
 
-    def _parent_named(self, par: str) -> bool:
-        """Does this call name the parent directory `par` itself? (§6.1)
+    def _parent_named(self, parent_path: str) -> bool:
+        """Does this call name the parent directory `parent_path` itself? (§6.1)
 
         Naming a data root's parent exposes that root's entries, so it counts
         as touching the root. A path used only to SET the working directory
@@ -269,12 +253,12 @@ class ToolView:
         texts = string_leaves({k: v for k, v in self.input.items() if k != "workdir"})
         if not _RECURSIVE_READ.search("\n".join(texts)):
             texts = [strip_cwd_setters(t) for t in texts]
-        for t in texts:
-            for tok in _TOKEN_SPLIT.split(t):
-                tok = tok.strip("'\"")
-                if "/" not in tok and "\\" not in tok:
+        for text in texts:
+            for token in _TOKEN_SPLIT.split(text):
+                token = token.strip("'\"")
+                if "/" not in token and "\\" not in token:
                     continue
-                if canon(tok, self.cwd) == par:
+                if canon(token, self.cwd) == parent_path:
                     return True
         return False
 
@@ -287,13 +271,13 @@ class ToolView:
         match workdir-internal prefixes (derived/, reports/) leave this off,
         because the session's own workdir token would otherwise always hit.
         """
-        pre = canon(prefix) or norm_text(prefix)
-        if any(under(p, pre) for p in self.paths):
+        canonical_prefix = canon(prefix) or norm_text(prefix)
+        if any(under(p, canonical_prefix) for p in self.paths):
             return True
         variants = list(_path_variants(prefix))
         if include_parent:
-            par = parent_dir(pre)
-            if par and self._parent_named(par):
+            parent_path = parent_dir(canonical_prefix)
+            if parent_path and self._parent_named(parent_path):
                 return True
         return any(_boundary_contains(self.blob, v) for v in variants)
 
@@ -301,29 +285,29 @@ class ToolView:
 def referenced_aliases(view: ToolView, roots: dict) -> set[str]:
     """Aliases whose locators (paths, hosts, URL prefixes, tool-name patterns) the call touches."""
     hits: set[str] = set()
-    names = view.inner_tool_names()
-    for alias, loc in roots.items():
-        if not isinstance(loc, dict):
+    tool_names = view.inner_tool_names()
+    for alias, locator in roots.items():
+        if not isinstance(locator, dict):
             continue
-        if any(re.search(p, n) for p in loc.get("tool_patterns") or [] for n in names):
+        if any(re.search(p, n) for p in locator.get("tool_patterns") or [] for n in tool_names):
             hits.add(alias)
             continue
-        if any(_boundary_contains(view.blob, h.lower()) for h in loc.get("hosts") or []):
+        if any(_boundary_contains(view.blob, h.lower()) for h in locator.get("hosts") or []):
             hits.add(alias)
             continue
-        if any(norm_text(u) in view.blob for u in loc.get("url_prefixes") or []):
+        if any(norm_text(u) in view.blob for u in locator.get("url_prefixes") or []):
             hits.add(alias)
             continue
-        if any(view.mentions_path(p, include_parent=True) for p in loc.get("paths") or []):
+        if any(view.mentions_path(p, include_parent=True) for p in locator.get("paths") or []):
             hits.add(alias)
     return hits
 
 
 def connector_aliases(view: ToolView, roots: dict) -> set[str]:
     """Aliases reached through a declared connector tool (tool-name pattern match)."""
-    names = view.inner_tool_names()
-    return {a for a, loc in roots.items() if isinstance(loc, dict)
-            and any(re.search(p, n) for p in loc.get("tool_patterns") or [] for n in names)}
+    tool_names = view.inner_tool_names()
+    return {alias for alias, locator in roots.items() if isinstance(locator, dict)
+            and any(re.search(p, n) for p in locator.get("tool_patterns") or [] for n in tool_names)}
 
 
 # ---------- write intent ----------
@@ -356,14 +340,14 @@ def _quoted_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     quote: str | None = None
     start = 0
-    for i, c in enumerate(text):
+    for index, char in enumerate(text):
         if quote:
-            if c == quote:
-                spans.append((start, i + 1))
+            if char == quote:
+                spans.append((start, index + 1))
                 quote = None
-        elif c in ("'", '"'):
-            quote = c
-            start = i
+        elif char in ("'", '"'):
+            quote = char
+            start = index
     return spans
 
 
@@ -374,8 +358,8 @@ def write_targets(view: ToolView) -> tuple[bool, set[str] | None]:
     redirect (so only the redirect targets matter); None means 'any path the
     command mentions may be written'."""
     if view.tool in FILE_WRITERS:
-        t = view.target_path()
-        return True, ({t} if t else None)
+        target = view.target_path()
+        return True, ({target} if target else None)
     if view.tool not in CODE_TOOLS:
         return False, set()
     code = "\n".join(view.texts)
@@ -387,15 +371,15 @@ def write_targets(view: ToolView) -> tuple[bool, set[str] | None]:
         return True, None
     targets = set()
     spans = _quoted_spans(code)
-    for m in _REDIRECT.finditer(code):
-        if any(s <= m.start() < e for s, e in spans):
+    for redirect_match in _REDIRECT.finditer(code):
+        if any(s <= redirect_match.start() < e for s, e in spans):
             continue  # `>` inside quotes is text, not a redirect (`echo "a>b"`)
-        tgt = m.group(1).strip("'\"")
-        if tgt.lower() in ("/dev/null", "nul", "$null"):
+        redirect_target = redirect_match.group(1).strip("'\"")
+        if redirect_target.lower() in ("/dev/null", "nul", "$null"):
             continue
-        c = canon(tgt, view.cwd)
-        if c:
-            targets.add(c)
+        canonical_target = canon(redirect_target, view.cwd)
+        if canonical_target:
+            targets.add(canonical_target)
     if targets:
         return True, targets
     return False, set()
@@ -403,16 +387,16 @@ def write_targets(view: ToolView) -> tuple[bool, set[str] | None]:
 
 def written_paths_under(view: ToolView, prefix: str) -> tuple[bool, list[str]]:
     """Does the call (possibly) write under `prefix`? Returns (hit, matching paths)."""
-    intent, targets = write_targets(view)
-    if not intent:
+    has_write_intent, targets = write_targets(view)
+    if not has_write_intent:
         return False, []
-    pre = canon(prefix) or norm_text(prefix)
+    canonical_prefix = canon(prefix) or norm_text(prefix)
     if targets is not None:
-        hits = [t for t in targets if under(t, pre)]
+        hits = [t for t in targets if under(t, canonical_prefix)]
         return bool(hits), hits
-    hits = sorted(p for p in view.paths if under(p, pre))
+    hits = sorted(p for p in view.paths if under(p, canonical_prefix))
     if not hits and any(_boundary_contains(view.blob, v) for v in _path_variants(prefix)):
-        hits = [pre]
+        hits = [canonical_prefix]
     return bool(hits), hits
 
 
@@ -434,8 +418,8 @@ def signing_violation(view: ToolView) -> str | None:
     if view.tool not in CODE_TOOLS:
         return None
     code = "\n".join(view.texts)
-    for rx, label in _SIGNING:
-        if rx.search(code):
+    for pattern, label in _SIGNING:
+        if pattern.search(code):
             return label
     return None
 
@@ -487,16 +471,16 @@ def _is_command_flag(shell_base: str, flag: str) -> bool:
             and "c" in flag[1:] and flag != "-c")
 
 
-def _dda_base(tok: str) -> str:
+def _dda_base(token: str) -> str:
     # Quote-spliced names (`d''da`, `d"da"`, `"dd"a`) group as one argv word,
     # so every quote char is removed — not just the surrounding pair.
-    tok = tok.replace("'", "").replace('"', "")
-    return re.split(r"[\\/]", tok)[-1].lower()
+    token = token.replace("'", "").replace('"', "")
+    return re.split(r"[\\/]", token)[-1].lower()
 
 
-def _unquoted_word(tok: str) -> str:
+def _unquoted_word(token: str) -> str:
     """Subcommand-position word with all quote chars removed and lowered."""
-    return tok.replace("'", "").replace('"', "").lower()
+    return token.replace("'", "").replace('"', "").lower()
 
 
 def _dda_next_words(tokens: list[str]) -> list[tuple[str, bool]]:
@@ -512,58 +496,58 @@ def _dda_next_words(tokens: list[str]) -> list[tuple[str, bool]]:
     Returns (word, via_relay) pairs: `via_relay` is True for the relay,
     whose human-only subcommand is `relay`.
     """
-    out: list[tuple[str, bool]] = []
-    n = len(tokens)
-    for i, tok in enumerate(tokens):
-        b = _dda_base(tok)
-        if b in _DDA_NAMES:
-            if i + 1 < n:
-                out.append((_unquoted_word(tokens[i + 1]), False))
-        elif b in _RELAY_BASES:
-            if i + 1 < n:
-                out.append((_unquoted_word(tokens[i + 1]), True))
-        elif _PYTHON_RE.match(b):
-            j = i + 1
-            while j < n:
-                bj = _dda_base(tokens[j])
-                if bj == "dda.py" or (bj == "cli.py" and "dda" in tokens[j].lower()):
-                    if j + 1 < n:
-                        out.append((_unquoted_word(tokens[j + 1]), False))
+    subcommands: list[tuple[str, bool]] = []
+    token_count = len(tokens)
+    for index, token in enumerate(tokens):
+        command_base = _dda_base(token)
+        if command_base in _DDA_NAMES:
+            if index + 1 < token_count:
+                subcommands.append((_unquoted_word(tokens[index + 1]), False))
+        elif command_base in _RELAY_BASES:
+            if index + 1 < token_count:
+                subcommands.append((_unquoted_word(tokens[index + 1]), True))
+        elif _PYTHON_RE.match(command_base):
+            arg_index = index + 1
+            while arg_index < token_count:
+                arg_base = _dda_base(tokens[arg_index])
+                if arg_base == "dda.py" or (arg_base == "cli.py" and "dda" in tokens[arg_index].lower()):
+                    if arg_index + 1 < token_count:
+                        subcommands.append((_unquoted_word(tokens[arg_index + 1]), False))
                     break
-                if bj in _RELAY_BASES:
-                    if j + 1 < n:
-                        out.append((_unquoted_word(tokens[j + 1]), True))
+                if arg_base in _RELAY_BASES:
+                    if arg_index + 1 < token_count:
+                        subcommands.append((_unquoted_word(tokens[arg_index + 1]), True))
                     break
-                low = tokens[j].strip("'\"").lower()
-                if low == "-m":
-                    if j + 1 < n and tokens[j + 1].strip("'\"").lower() in _DDA_MODULES:
-                        if j + 2 < n:
-                            out.append((_unquoted_word(tokens[j + 2]),
-                                        tokens[j + 1].strip("'\"").lower() == "dda_relay"))
+                arg_lower = tokens[arg_index].strip("'\"").lower()
+                if arg_lower == "-m":
+                    if arg_index + 1 < token_count and tokens[arg_index + 1].strip("'\"").lower() in _DDA_MODULES:
+                        if arg_index + 2 < token_count:
+                            subcommands.append((_unquoted_word(tokens[arg_index + 2]),
+                                        tokens[arg_index + 1].strip("'\"").lower() == "dda_relay"))
                     break
-                if low.startswith("-m") and len(low) > 2:
+                if arg_lower.startswith("-m") and len(arg_lower) > 2:
                     # Attached form (`python -mdda ...` runs module `dda`).
-                    if low[2:] in _DDA_MODULES:
-                        if j + 1 < n:
-                            out.append((_unquoted_word(tokens[j + 1]), low[2:] == "dda_relay"))
+                    if arg_lower[2:] in _DDA_MODULES:
+                        if arg_index + 1 < token_count:
+                            subcommands.append((_unquoted_word(tokens[arg_index + 1]), arg_lower[2:] == "dda_relay"))
                     break
-                if low in _PY_OPTS_WITH_ARG:
-                    j += 2 if j + 1 < n else 1
+                if arg_lower in _PY_OPTS_WITH_ARG:
+                    arg_index += 2 if arg_index + 1 < token_count else 1
                     continue
-                if tokens[j].startswith("-") and tokens[j] != "-":
-                    j += 1  # pass-through interpreter flag (`-u`, `-E`, `-3.11`, `--`)
+                if tokens[arg_index].startswith("-") and tokens[arg_index] != "-":
+                    arg_index += 1  # pass-through interpreter flag (`-u`, `-E`, `-3.11`, `--`)
                     continue
                 break
-    return out
+    return subcommands
 
 
 def _argv_tokens(text: str) -> list[str]:
     # posix=True joins quote-spliced words the way a real shell does
     # (`"dd"a` -> `dda`); posix=False is the fallback for texts whose
     # backslashes or quotes only lex in literal mode.
-    for mode in (True, False):
+    for posix_mode in (True, False):
         try:
-            return [t.strip("'\"") for t in shlex.split(text, posix=mode)]
+            return [t.strip("'\"") for t in shlex.split(text, posix=posix_mode)]
         except ValueError:
             continue
     return []
@@ -575,30 +559,30 @@ def _split_unquoted(text: str) -> list[str]:
     (single/double) are respected; the separators themselves are
     discarded, so `dda release>out.txt` still parses as `dda release`."""
     parts: list[str] = []
-    buf: list[str] = []
+    current_chars: list[str] = []
     quote: str | None = None
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
+    index, text_len = 0, len(text)
+    while index < text_len:
+        char = text[index]
         if quote:
-            buf.append(c)
-            if c == quote:
+            current_chars.append(char)
+            if char == quote:
                 quote = None
-        elif c in ("'", '"'):
-            quote = c
-            buf.append(c)
-        elif c in (";", "<", ">", "\n", "\r", "(", ")"):
-            parts.append("".join(buf))
-            buf = []
-        elif c == "&" or c == "|":
-            parts.append("".join(buf))
-            buf = []
-            while i + 1 < n and text[i + 1] == c:
-                i += 1
+        elif char in ("'", '"'):
+            quote = char
+            current_chars.append(char)
+        elif char in (";", "<", ">", "\n", "\r", "(", ")"):
+            parts.append("".join(current_chars))
+            current_chars = []
+        elif char == "&" or char == "|":
+            parts.append("".join(current_chars))
+            current_chars = []
+            while index + 1 < text_len and text[index + 1] == char:
+                index += 1
         else:
-            buf.append(c)
-        i += 1
-    parts.append("".join(buf))
+            current_chars.append(char)
+        index += 1
+    parts.append("".join(current_chars))
     return parts
 
 
@@ -609,66 +593,66 @@ def _substitute_expansions(text: str) -> list[str]:
     Catches `$(echo dda) release` (expands to `dda release`) and
     `(dda release)` without trying to emulate a real shell.
     """
-    out: list[str] = []
+    expansions: list[str] = []
     quote: str | None = None
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
+    index, text_len = 0, len(text)
+    while index < text_len:
+        char = text[index]
         if quote:
-            if c == quote:
+            if char == quote:
                 quote = None
-            i += 1
+            index += 1
             continue
-        if c in ("'", '"'):
-            quote = c
-            i += 1
+        if char in ("'", '"'):
+            quote = char
+            index += 1
             continue
-        if c == "$" and i + 1 < n and text[i + 1] == "(":
+        if char == "$" and index + 1 < text_len and text[index + 1] == "(":
             depth = 0
-            j = i + 1
-            while j < n:
-                if text[j] == "(":
+            close_index = index + 1
+            while close_index < text_len:
+                if text[close_index] == "(":
                     depth += 1
-                elif text[j] == ")":
+                elif text[close_index] == ")":
                     depth -= 1
                     if depth == 0:
                         break
-                j += 1
-            if j < n:
-                inner = text[i + 2:j]
-                out.append(inner)
-                out.append(text[:i] + inner + text[j + 1:])
-            i = j + 1 if j < n else n
+                close_index += 1
+            if close_index < text_len:
+                inner = text[index + 2:close_index]
+                expansions.append(inner)
+                expansions.append(text[:index] + inner + text[close_index + 1:])
+            index = close_index + 1 if close_index < text_len else text_len
             continue
-        if c == "`":
-            j = text.find("`", i + 1)
-            if j > i:
-                inner = text[i + 1:j]
-                out.append(inner)
-                out.append(text[:i] + inner + text[j + 1:])
-                i = j + 1
+        if char == "`":
+            close_index = text.find("`", index + 1)
+            if close_index > index:
+                inner = text[index + 1:close_index]
+                expansions.append(inner)
+                expansions.append(text[:index] + inner + text[close_index + 1:])
+                index = close_index + 1
                 continue
-            i += 1
+            index += 1
             continue
-        if c == "(":
+        if char == "(":
             depth = 0
-            j = i
-            while j < n:
-                if text[j] == "(":
+            close_index = index
+            while close_index < text_len:
+                if text[close_index] == "(":
                     depth += 1
-                elif text[j] == ")":
+                elif text[close_index] == ")":
                     depth -= 1
                     if depth == 0:
                         break
-                j += 1
-            if j < n:
-                inner = text[i + 1:j]
-                out.append(inner)
-                out.append(text[:i] + inner + text[j + 1:])
-            i = j + 1 if j < n else n
+                close_index += 1
+            if close_index < text_len:
+                inner = text[index + 1:close_index]
+                expansions.append(inner)
+                expansions.append(text[:index] + inner + text[close_index + 1:])
+            index = close_index + 1 if close_index < text_len else text_len
             continue
-        i += 1
-    return out
+        index += 1
+    return expansions
 
 
 def _wrapper_inners(tokens: list[str]) -> list[str]:
@@ -687,32 +671,32 @@ def _wrapper_inners(tokens: list[str]) -> list[str]:
             tokens[start].lower() in ("sudo", "env")
             or ("=" in tokens[start] and not tokens[start].startswith("-"))):
         start += 1
-    for i in range(start, len(tokens)):
-        if _dda_base(tokens[i]) in _SHELL_BASES and i + 1 < len(tokens):
-            shell = _dda_base(tokens[i])
+    for index in range(start, len(tokens)):
+        if _dda_base(tokens[index]) in _SHELL_BASES and index + 1 < len(tokens):
+            shell = _dda_base(tokens[index])
             # Skip pass-through flags (`powershell -NoProfile -Command ...`,
             # `bash -x -c ...`): the first `-c`/`/c`/`-Command` after the
             # shell owns the rest of the line as its command string.
-            for j in range(i + 1, len(tokens)):
-                flag = tokens[j].strip("'\"").lower()
-                if _is_command_flag(shell, flag) and j + 1 < len(tokens):
-                    if len(tokens) == j + 2:
-                        inners.append(tokens[j + 1])
+            for flag_index in range(index + 1, len(tokens)):
+                flag = tokens[flag_index].strip("'\"").lower()
+                if _is_command_flag(shell, flag) and flag_index + 1 < len(tokens):
+                    if len(tokens) == flag_index + 2:
+                        inners.append(tokens[flag_index + 1])
                     else:
-                        inners.append(" ".join(tokens[j + 1:]))
+                        inners.append(" ".join(tokens[flag_index + 1:]))
                     break
-                if not flag.startswith(("-", "/")) and j > i + 1:
+                if not flag.startswith(("-", "/")) and flag_index > index + 1:
                     break
-        flag = tokens[i].strip("'\"")
-        low = flag.lower()
-        if low.startswith(("-command=", "/command=", "--command=")):
-            _, _, val = flag.partition("=")
-            if val:
-                inners.append(val)
+        flag = tokens[index].strip("'\"")
+        flag_lower = flag.lower()
+        if flag_lower.startswith(("-command=", "/command=", "--command=")):
+            _, _, command_value = flag.partition("=")
+            if command_value:
+                inners.append(command_value)
     return inners
 
 
-def _unquote(s: str) -> str:
+def _unquote(text: str) -> str:
     """Strip layers of surrounding quotes left over from wrapper parsing.
 
     A `-c` inner arrives with its quoting intact (`'"dda release X"'`
@@ -720,10 +704,10 @@ def _unquote(s: str) -> str:
     the next fixpoint round lexes it as one opaque token and the nested
     invocation is missed.
     """
-    s = s.strip()
-    while len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
-        s = s[1:-1].strip()
-    return s
+    text = text.strip()
+    while len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1].strip()
+    return text
 
 
 def _expand_shell_texts(text: str, limit: int = 24) -> list[str]:
@@ -733,13 +717,13 @@ def _expand_shell_texts(text: str, limit: int = 24) -> list[str]:
     seen: set[str] = {text}
     queue = [text]
     while queue and len(seen) < limit:
-        cur = queue.pop(0)
-        for seg in _split_unquoted(cur):
-            seg = _unquote(seg)
-            if seg not in seen and len(seen) < limit:
-                seen.add(seg)
-                queue.append(seg)
-        for variant in _substitute_expansions(cur):
+        current = queue.pop(0)
+        for segment in _split_unquoted(current):
+            segment = _unquote(segment)
+            if segment not in seen and len(seen) < limit:
+                seen.add(segment)
+                queue.append(segment)
+        for variant in _substitute_expansions(current):
             variant = _unquote(variant)
             if variant not in seen and len(seen) < limit:
                 seen.add(variant)
@@ -748,10 +732,10 @@ def _expand_shell_texts(text: str, limit: int = 24) -> list[str]:
             # One matched quote layer only: blanket stripping would eat
             # the inner quotes of a nested wrapper
             # (`'sh -c "dda release"'` must keep its `"` pair).
-            toks = [_unquote(t) for t in shlex.split(cur, posix=False)]
+            tokens = [_unquote(t) for t in shlex.split(current, posix=False)]
         except ValueError:
             continue
-        for inner in _wrapper_inners(toks):
+        for inner in _wrapper_inners(tokens):
             inner = _unquote(inner)
             if inner not in seen and len(seen) < limit:
                 seen.add(inner)
@@ -774,22 +758,22 @@ def _python_c_inners(tokens: list[str]) -> list[str]:
     input 6), so each inner is returned for its own parse.
     """
     inners: list[str] = []
-    n = len(tokens)
-    for i, tok in enumerate(tokens):
-        if not _PYTHON_RE.match(_dda_base(tok)):
+    token_count = len(tokens)
+    for index, token in enumerate(tokens):
+        if not _PYTHON_RE.match(_dda_base(token)):
             continue
-        j = i + 1
-        while j < n:
-            low = tokens[j].strip("'\"").lower()
-            if low == "-c":
-                if j + 1 < n:
-                    inners.append(_unquote(tokens[j + 1]))
+        arg_index = index + 1
+        while arg_index < token_count:
+            arg_lower = tokens[arg_index].strip("'\"").lower()
+            if arg_lower == "-c":
+                if arg_index + 1 < token_count:
+                    inners.append(_unquote(tokens[arg_index + 1]))
                 break
-            if low in _PY_OPTS_WITH_ARG:
-                j += 2 if j + 1 < n else 1
+            if arg_lower in _PY_OPTS_WITH_ARG:
+                arg_index += 2 if arg_index + 1 < token_count else 1
                 continue
-            if tokens[j].startswith("-") and tokens[j] != "-":
-                j += 1
+            if tokens[arg_index].startswith("-") and tokens[arg_index] != "-":
+                arg_index += 1
                 continue
             break
     return inners
@@ -835,8 +819,8 @@ def human_only_violation(view: ToolView) -> str | None:
         if view.tool == "execute_code":
             token_lists.append(_word_tokens(text))
         inners: list[str] = []
-        for toks in list(token_lists):
-            inners.extend(_python_c_inners(toks))
+        for tokens in list(token_lists):
+            inners.extend(_python_c_inners(tokens))
         for inner in inners:
             token_lists.append(_argv_tokens(inner))
             if view.tool == "execute_code":
@@ -844,18 +828,18 @@ def human_only_violation(view: ToolView) -> str | None:
         if view.tool == "execute_code":
             code_hit = _IN_PROCESS_RE.search(text) or _IN_PROCESS_MAIN_RE.search(text)
         else:
-            code_hit = next((m for m in (_IN_PROCESS_RE.search(i) or _IN_PROCESS_MAIN_RE.search(i)
-                                        for i in inners) if m), None)
+            code_hit = next((match for match in (_IN_PROCESS_RE.search(inner_code) or _IN_PROCESS_MAIN_RE.search(inner_code)
+                                        for inner_code in inners) if match), None)
         if code_hit:
             return code_hit.group(0)
-        for toks in token_lists:
-            for nxt, via_relay in _dda_next_words(toks):
-                if nxt in _HUMAN_ONLY_SUBS or (via_relay and nxt == _RELAY_SUB):
-                    return nxt
+        for tokens in token_lists:
+            for subcommand, via_relay in _dda_next_words(tokens):
+                if subcommand in _HUMAN_ONLY_SUBS or (via_relay and subcommand == _RELAY_SUB):
+                    return subcommand
     return None
 
 
-# ---------- agent-writable workdir allowlist (M5 default-deny) ----------
+# ---------- agent-writable workdir allowlist (default-deny) ----------
 #
 # In a bound session only these workdir-relative paths are agent-writable.
 # Everything else under the workdir root is refused by `evidenceguard`
@@ -883,9 +867,9 @@ _WORKDIR_AGENT_WRITABLE = (
 _WORKDIR_AGENT_RE = re.compile(r"^(?:" + r"|".join(_WORKDIR_AGENT_WRITABLE) + r")$")
 
 
-def workdir_rel(wd_root: str, path: str) -> str | None:
+def workdir_rel(workdir_root: str, path: str) -> str | None:
     """Workdir-relative path for `path`, or None when outside the workdir."""
-    root = wd_root.rstrip("/")
+    root = workdir_root.rstrip("/")
     if path == root:
         return ""
     if path.startswith(root + "/"):
@@ -893,13 +877,13 @@ def workdir_rel(wd_root: str, path: str) -> str | None:
     return None
 
 
-def workdir_writable(rel: str) -> bool:
+def workdir_writable(rel_path: str) -> bool:
     """True when a workdir-relative path is on the agent-writable allowlist."""
-    if not rel or rel.startswith("/") or ".." in rel.split("/") or "*" in rel:
+    if not rel_path or rel_path.startswith("/") or ".." in rel_path.split("/") or "*" in rel_path:
         return False
-    if rel.startswith(".") and not rel.startswith(".analysis/"):
+    if rel_path.startswith(".") and not rel_path.startswith(".analysis/"):
         return False  # dotfiles (`.git/`, `.env`, …) are never agent-writable
-    return bool(_WORKDIR_AGENT_RE.match(rel))
+    return bool(_WORKDIR_AGENT_RE.match(rel_path))
 
 
 # ---------- evidence path table (§6.2) ----------
@@ -918,13 +902,13 @@ _ANALYSIS_REF = re.compile(r"(?:^|[^a-z0-9_.\-])\.analysis(?:/([^\s'\"`;|&<>(),]
 
 def analysis_tail(path: str) -> str | None:
     """Path inside a `.analysis/` directory ('' for the directory itself), else None."""
-    p = path.rstrip("/")
-    if p.endswith("/.analysis") or p == ".analysis":
+    trimmed = path.rstrip("/")
+    if trimmed.endswith("/.analysis") or trimmed == ".analysis":
         return ""
-    i = p.rfind("/.analysis/")
-    if i < 0:
+    marker_index = trimmed.rfind("/.analysis/")
+    if marker_index < 0:
         return None
-    return p[i + len("/.analysis/"):]
+    return trimmed[marker_index + len("/.analysis/"):]
 
 
 def agent_writable(tail: str) -> bool:
@@ -934,12 +918,12 @@ def agent_writable(tail: str) -> bool:
 def analysis_refs(view: ToolView) -> set[str]:
     """Every `.analysis/...` tail the call mentions (canonical paths plus raw text)."""
     tails = set()
-    for p in view.paths:
-        t = analysis_tail(p)
-        if t is not None:
-            tails.add(t)
-    for m in _ANALYSIS_REF.finditer(view.blob):
-        tails.add((m.group(1) or "").rstrip("/").rstrip(".:"))
+    for path in view.paths:
+        tail = analysis_tail(path)
+        if tail is not None:
+            tails.add(tail)
+    for ref_match in _ANALYSIS_REF.finditer(view.blob):
+        tails.add((ref_match.group(1) or "").rstrip("/").rstrip(".:"))
     return tails
 
 

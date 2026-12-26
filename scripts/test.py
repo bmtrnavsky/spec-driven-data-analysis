@@ -70,18 +70,8 @@ def _env() -> dict:
     return env
 
 
-def _run_unittest(args: list[str]) -> int:
-    # Same import + cwd layout as `discover -s tests` run from the repo root:
-    # cwd = repo, tests/ first on sys.path, modules named without a package.
-    env = _env()
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(TESTS)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
-    cmd = [sys.executable, "-m", "unittest", *args]
-    return subprocess.call(cmd, cwd=str(REPO), env=env)
-
-
 def _run_module(mod: str, extra: list[str]) -> tuple[str, int, float, str]:
-    """One product module in its own process (same layout as _run_unittest).
+    """One product module in its own process (same import + cwd layout as `discover -s tests` from the repo root).
 
     Separate processes share nothing: each test already builds its own temp
     workdir + DDA_HOME, so module-level parallelism changes timing only.

@@ -259,6 +259,9 @@ class BaselineTests(unittest.TestCase):
         (d / "pyarrow.py").write_text(
             "def __getattr__(name):\n    raise RuntimeError('broken wrap in check-baseline')\n",
             encoding="utf-8")
+        # A same-second rewrite with equal size leaves a stale .pyc in __pycache__;
+        # drop it so the second preflight actually imports the broken stub.
+        shutil.rmtree(d / "__pycache__", ignore_errors=True)
         rep2 = kernel.baseline_report()
         self.assertEqual(rep2["missing"], [])
         self.assertTrue(rep2["wrappers"]["pyarrow"].startswith("detect-only"), rep2["wrappers"])
@@ -316,7 +319,7 @@ class BaselineTests(unittest.TestCase):
         sentinel.write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n", encoding="utf-8")
         kernel.baseline_install_argv = lambda: [sys.executable, str(sentinel)]
 
-        with kernel.kernel_active_lock():
+        with kernel.kernel_run_slot("live-run"):
             with self.assertRaises(DdaError) as cm:
                 kernel.do_baseline_install("go ahead")
         self.assertIn("active", str(cm.exception).lower())
@@ -376,18 +379,47 @@ class BaselineTests(unittest.TestCase):
 
     def test_resolver_refuses_unhashed_lockfile_offline(self):
         import subprocess
-        unhashed = self.tmp / "one-unhashed.txt"
-        unhashed.write_text("xlrd==2.0.2\n", encoding="utf-8")
+        import zipfile
+        wheelhouse = self.tmp / "wheelhouse"
+        wheelhouse.mkdir()
+        wheel = wheelhouse / "dda_probe_pkg-0.0.1-py3-none-any.whl"
+        with zipfile.ZipFile(wheel, "w") as zf:
+            zf.writestr(
+                "dda_probe_pkg-0.0.1.dist-info/METADATA",
+                "Metadata-Version: 2.1\nName: dda-probe-pkg\nVersion: 0.0.1\n",
+            )
+            zf.writestr(
+                "dda_probe_pkg-0.0.1.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: dda-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            zf.writestr(
+                "dda_probe_pkg-0.0.1.dist-info/RECORD",
+                "dda_probe_pkg-0.0.1.dist-info/METADATA,,\n"
+                "dda_probe_pkg-0.0.1.dist-info/WHEEL,,\n"
+                "dda_probe_pkg-0.0.1.dist-info/RECORD,,\n",
+            )
+        unhashed = self.tmp / "one-req.txt"
+        unhashed.write_text("dda-probe-pkg==0.0.1\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("PIP_", "UV_"))}
+        env["PIP_CONFIG_FILE"] = os.devnull
         uv = shutil.which("uv")
         if uv:
-            argv = [uv, "pip", "install", "--require-hashes", "--no-index", "--dry-run",
+            argv = [uv, "--no-config", "pip", "install", "--break-system-packages",
+                    "--require-hashes", "--no-index", "--no-cache", "--reinstall",
+                    "--dry-run", "--find-links", str(wheelhouse),
                     "--python", sys.executable, "-r", str(unhashed)]
         else:
-            argv = [sys.executable, "-m", "pip", "install", "--require-hashes", "--no-index",
-                    "--dry-run", "-r", str(unhashed)]
-        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("hash", (proc.stdout + proc.stderr).lower())
+            argv = [sys.executable, "-m", "pip", "install", "--break-system-packages",
+                    "--require-hashes", "--no-index", "--no-cache-dir",
+                    "--ignore-installed", "--dry-run",
+                    "--find-links", str(wheelhouse), "-r", str(unhashed)]
+        proc = subprocess.run(argv, capture_output=True, text=True, errors="replace", env=env)
+        combined = (proc.stdout + proc.stderr).lower()
+        self.assertNotEqual(proc.returncode, 0, combined)
+        self.assertIn("--require-hashes", combined)
+        self.assertIn("dda-probe-pkg", combined)
+        self.assertNotIn("would make no changes", combined)
+        self.assertNotIn("already satisfied", combined)
 
     def test_install_holds_kernel_active_lock_during_installer(self):
         self.stack()
@@ -402,13 +434,8 @@ class BaselineTests(unittest.TestCase):
         probe.write_text(
             "import sys\n"
             f"sys.path.insert(0, {str(REPO / 'scripts')!r})\n"
-            "from ddalib import chain, kernel\n"
-            f"marker = {str(marker)!r}\n"
-            "try:\n"
-            "    with kernel.kernel_active_lock():\n"
-            "        open(marker, 'w').write('free')\n"
-            "except chain.ChainBusy:\n"
-            "    open(marker, 'w').write('busy')\n",
+            "from ddalib import kernel\n"
+            f"open({str(marker)!r}, 'w').write('busy' if kernel.kernel_install_in_progress() else 'free')\n",
             encoding="utf-8")
         kernel.baseline_install_argv = lambda: [sys.executable, str(probe)]
         rc, lines = kernel.do_baseline_install("go ahead")
@@ -422,11 +449,7 @@ class BaselineTests(unittest.TestCase):
         seen = []
 
         def probe():
-            try:
-                with kernel.kernel_active_lock():
-                    seen.append("free")
-            except chain.ChainBusy:
-                seen.append("busy")
+            seen.append("busy" if kernel.kernel_install_in_progress() else "free")
             return {"versions": {p: pins[kernel.dist_name(p)] for p in kernel.BASELINE},
                     "missing": [], "wrappers": {}}
 

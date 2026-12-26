@@ -1,6 +1,6 @@
-"""One requirements table (M1): (gate, tier) -> [(kind, digest_fn)].
+"""One requirements table: (gate, tier) -> [(kind, digest_fn)].
 
-Gates call `require(wd, gate)` and nothing else — no gate may call
+Gates call `require(workdir, gate)` and nothing else — no gate may call
 `verify_approval` or `config_status` directly. There is one human state,
 RECORDED: your chat yes, recorded verbatim with who, when, and the exact
 digest, which satisfies every gate at every tier, PUBLISH included. Every
@@ -13,46 +13,29 @@ from __future__ import annotations
 from .layout import DdaError, Workdir
 
 # (gate, tier) -> list of (kinds-any-of, when)
-# `when(wd)` selects version-dependent requirements (G3 amendment vs spec).
+# `when(wd)` is `_always` or `lowered` (tier below a previously locked tier).
 _TABLE: dict[tuple[str, str], list[tuple[tuple[str, ...], object]]] = {}
 
 
-def _version(wd: Workdir) -> int:
-    from . import ledger as _ledger
-    try:
-        lock = _ledger.last_lock_record(wd)
-        return int((lock or {}).get("version") or 0)
-    except (DdaError, OSError, ValueError, TypeError):
-        return 0
-
-
-def _v1(wd: Workdir) -> bool:
-    return _version(wd) <= 1
-
-
-def _v2plus(wd: Workdir) -> bool:
-    return _version(wd) > 1
-
-
-def lowered(wd: Workdir) -> bool:
+def lowered(workdir: Workdir) -> bool:
     """True when the current tier sits below a previously locked tier."""
     from . import chain as _chain
     from . import ledger as _ledger
     try:
-        recs = [r for r in _chain.read_records(_ledger.ledger_path(wd))
-                if r.get("type") in ("lock", "amendment")]
-        cur = _ledger.last_lock_record(wd)
-        cur_tier = str((cur or {}).get("tier") or "").upper()
+        lock_records = [record for record in _chain.read_records(_ledger.ledger_path(workdir))
+                if record.get("type") in ("lock", "amendment")]
+        current_lock_record = _ledger.last_lock_record(workdir)
+        current_tier = str((current_lock_record or {}).get("tier") or "").upper()
     except (DdaError, OSError):
         return False
-    rank = {"EXPLORE": 0, "DECIDE": 1, "PUBLISH": 2}
-    if cur_tier not in rank:
+    tier_rank = {"EXPLORE": 0, "DECIDE": 1, "PUBLISH": 2}
+    if current_tier not in tier_rank:
         return False
-    prev = [str(r.get("tier") or "").upper() for r in recs[:-1] if str(r.get("tier") or "").upper() in rank]
-    return bool(prev) and max(rank[t] for t in prev) > rank[cur_tier]
+    prior_tiers = [str(record.get("tier") or "").upper() for record in lock_records[:-1] if str(record.get("tier") or "").upper() in tier_rank]
+    return bool(prior_tiers) and max(tier_rank[t] for t in prior_tiers) > tier_rank[current_tier]
 
 
-def _always(wd: Workdir) -> bool:
+def _always(workdir: Workdir) -> bool:
     return True
 
 
@@ -67,7 +50,7 @@ _TABLE[("G4", "PUBLISH")] = [(("plan", "config"), _always)]
 _TABLE[("G8", "PUBLISH")] = [(("signoff",), _always)]
 
 
-# ---------- gate applicability (M3) ----------
+# ---------- gate applicability: which gates the G0-G9 cascade runs at each tier ----------
 #
 # Which gates the G0-G9 cascade runs at each tier. A gate not listed for
 # the workdir's tier is vacuously pass in the cascade — tier-awareness
@@ -90,28 +73,28 @@ def applicable_gates(tier: str) -> frozenset[str]:
     return _APPLICABLE.get((tier or "").upper(), _APPLICABLE["PUBLISH"])
 
 
-def is_applicable(wd: Workdir, gate: str) -> bool:
+def is_applicable(workdir: Workdir, gate: str) -> bool:
     """True when `gate` runs in the cascade at the workdir's tier."""
-    return gate.upper() in applicable_gates(tier_of(wd))
+    return gate.upper() in applicable_gates(tier_of(workdir))
 
 
-def tier_of(wd: Workdir) -> str:
+def tier_of(workdir: Workdir) -> str:
     """Effective tier: the lock tier, else the spec Tier section."""
     from . import ledger as _ledger
     try:
-        lock = _ledger.last_lock_record(wd)
-        if lock and str(lock.get("tier") or "").strip().upper() in ("EXPLORE", "DECIDE", "PUBLISH"):
-            return str(lock["tier"]).strip().upper()
+        ledger_lock_record = _ledger.last_lock_record(workdir)
+        if ledger_lock_record and str(ledger_lock_record.get("tier") or "").strip().upper() in ("EXPLORE", "DECIDE", "PUBLISH"):
+            return str(ledger_lock_record["tier"]).strip().upper()
     except (DdaError, OSError):
         pass
     try:
         from . import lockhash
         from .layout import read_text_lf
-        sections = lockhash.parse_sections(read_text_lf(wd.spec_path))
-        line = lockhash.normalize_ws(sections.get("Tier", "")).upper()
-        for t in ("PUBLISH", "DECIDE", "EXPLORE"):
-            if t in line:
-                return t
+        sections = lockhash.parse_sections(read_text_lf(workdir.spec_path))
+        tier_text = lockhash.normalize_ws(sections.get("Tier", "")).upper()
+        for candidate_tier in ("PUBLISH", "DECIDE", "EXPLORE"):
+            if candidate_tier in tier_text:
+                return candidate_tier
     except (DdaError, OSError):
         pass
     return "EXPLORE"
@@ -124,60 +107,60 @@ def _acceptable(state: str, tier: str) -> bool:
     return state in HUMAN_STATES
 
 
-def require(wd: Workdir, gate: str, kinds: tuple[str, ...] | None = None) -> tuple[bool, list[str], dict]:
+def require(workdir: Workdir, gate: str, kinds: tuple[str, ...] | None = None) -> tuple[bool, list[str], dict]:
     """Check the requirements table for `gate` at the workdir's tier.
 
-    Returns (ok, notes, info). The ONLY entry point gates use for approvals.
-    `kinds` optionally limits evaluation to a subset of kinds (still from
-    this table) — used for the always-on tier-lowering check on paths that
-    need no tier confirmation.
+    Returns (ok, notes, info), or (False, failures, info) on failure. The ONLY
+    entry point gates use for approvals. `kinds` optionally limits evaluation
+    to a subset of kinds (still from this table) — used for the always-on
+    tier-lowering check on paths that need no tier confirmation.
     """
     from . import approvals as _approvals
-    tier = tier_of(wd)
-    entries = _TABLE.get((gate.upper(), tier), [])
+    tier = tier_of(workdir)
+    requirement_rows = _TABLE.get((gate.upper(), tier), [])
     notes: list[str] = []
-    failed: list[str] = []
+    failures: list[str] = []
     info: dict = {"gate": gate.upper(), "tier": tier, "items": []}
-    for kinds_row, when in entries:
-        if callable(when) and not when(wd):
+    for allowed_kinds, when in requirement_rows:
+        if callable(when) and not when(workdir):
             continue
-        if kinds is not None and not any(k in kinds for k in kinds_row):
+        if kinds is not None and not any(k in kinds for k in allowed_kinds):
             continue
-        items: list[dict] = []
-        for kind in kinds_row:
-            digest = _approvals.current_digest(wd, kind)
+        row_items: list[dict] = []
+        for kind in allowed_kinds:
+            digest = _approvals.current_digest(workdir, kind)
             if digest is None:
-                items.append({"kind": kind, "state": "missing", "ok": False,
+                row_items.append({"kind": kind, "state": "missing", "ok": False,
                               "reason": f"no computable {kind} digest (nothing to approve yet)"})
                 continue
-            v = _approvals.verify_approval(wd, kind, digest)
-            ok = _acceptable(v["state"], tier)
-            items.append({"kind": kind, "digest": v.get("digest"), "state": v["state"],
-                          "ok": ok, "reason": v["reason"], "method": v.get("method"),
-                          "method_label": _approvals.method_label(v)})
-        info["items"].extend(items)
-        rep = next((i for i in items if i["ok"]), items[0] if items else None)
-        if rep is None:
+            verdict = _approvals.verify_approval(workdir, kind, digest)
+            approval_is_acceptable = _acceptable(verdict["state"], tier)
+            row_items.append({"kind": kind, "digest": verdict.get("digest"), "state": verdict["state"],
+                          "ok": approval_is_acceptable, "reason": verdict["reason"], "method": verdict.get("method"),
+                          "method_label": _approvals.method_label(verdict)})
+        info["items"].extend(row_items)
+        representative_item = next((item for item in row_items if item["ok"]), row_items[0] if row_items else None)
+        if representative_item is None:
             continue
-        if rep["ok"]:
-            notes.append(f"{rep['kind']} approval {rep['state']} "
-                         f"({str(rep.get('digest') or '')[:12]}; {rep.get('method_label')})")
+        if representative_item["ok"]:
+            notes.append(f"{representative_item['kind']} approval {representative_item['state']} "
+                         f"({str(representative_item.get('digest') or '')[:12]}; {representative_item.get('method_label')})")
         else:
-            failed.append(f"{rep['kind']}: {rep['reason']}")
+            failures.append(f"{representative_item['kind']}: {representative_item['reason']}")
     # EXPLORE G4 discloses a missing config instead of failing (legacy
     # behavior: unapproved configs are usable at EXPLORE, §4.5). Since 0.9.10
     # a plan yes also satisfies G4, so a missing plan is disclosed the same way.
-    if failed and gate.upper() == "G4" and tier == "EXPLORE":
-        if all(any(k in f for k in ("no committed config approval", "no committed plan approval",
-                                    "not computable")) for f in failed):
+    if failures and gate.upper() == "G4" and tier == "EXPLORE":
+        if all(any(phrase in failure for phrase in ("no committed config approval", "no committed plan approval",
+                                    "not computable")) for failure in failures):
             notes.append("unapproved config disclosed at EXPLORE")
             return True, notes, info
-    if failed:
+    if failures:
         # §7.2: no approval covers the current state — a bound-section edit, a
         # config change, or a lowered tier changed what the user approved.
         info["major"] = (f"no approval covers the current {gate.upper()} state: "
-                         + "; ".join(failed)[:240])
-        return False, failed, info
+                         + "; ".join(failures)[:240])
+        return False, failures, info
     return True, notes, info
 
 
