@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- README: the upgrade, uninstall and lockout steps moved below "How to use it". A banner at the top links to them,
+  so the page now opens with what SDDA does and a terminal demo.
+- README: added a terminal demo built from real output of `python examples/run_demo.py` (see
+  `docs/terminal-demo.md`).
+
 ## 0.9.12 - 2026-12-26
 
 The venv that runs the safety hooks now lives in SDDA's home folder, so plugin
