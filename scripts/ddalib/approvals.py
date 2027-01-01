@@ -13,8 +13,8 @@ prove who typed it — that proof was given up by owner decision on
 amendment, signoff, definition, correction, config.
 
 The commit message carries machine-written
-`Dda-Chain-Head: <rel> <seq> <hash>` trailers (M7: git history pins chain
-lengths so an older-prefix restore fails closed).
+`Dda-Chain-Head: <rel> <seq> <hash>` trailers: git history pins chain
+lengths so an older-prefix restore fails closed.
 
 The digest is content-addressed and computed ONLY by dda
 (`canonical_payload`): a config digest, a normalized-spec digest, an
@@ -101,16 +101,16 @@ def method_label(verdict: dict) -> str:
     return f"chat yes from {who} at {when}"
 
 
-def approvals_dir(wd: Workdir) -> Path:
-    return wd.analysis / "approvals"
+def approvals_dir(workdir: Workdir) -> Path:
+    return workdir.analysis / "approvals"
 
 
 def approval_rel(kind: str, artifact: str) -> str:
     return f".analysis/approvals/{kind}-{artifact}.json"
 
 
-def approval_path(wd: Workdir, kind: str, artifact: str) -> Path:
-    return approvals_dir(wd) / f"{kind}-{artifact}.json"
+def approval_path(workdir: Workdir, kind: str, artifact: str) -> Path:
+    return approvals_dir(workdir) / f"{kind}-{artifact}.json"
 
 
 def check_kind_artifact(kind: str, artifact: str | None = None) -> None:
@@ -120,23 +120,23 @@ def check_kind_artifact(kind: str, artifact: str | None = None) -> None:
         raise DdaError(f"bad artifact {artifact!r}: must be a digest, not a path")
 
 
-def current_artifact(wd: Workdir, kind: str) -> str | None:
+def current_artifact(workdir: Workdir, kind: str) -> str | None:
     """Legacy helper: the artifact hash the current workdir state requires.
 
     Kept for v1-record coverage checks. New code uses `current_digest`.
     """
     if kind == "config":
-        return lockhash.config_hash(wd)
+        return lockhash.config_hash(workdir)
     if kind in ("spec", "amendment", "tier"):
-        if not wd.spec_path.is_file():
+        if not workdir.spec_path.is_file():
             return None
-        return lockhash.sha256_hex(lockhash.normalized_spec(read_text_lf(wd.spec_path)))
+        return lockhash.sha256_hex(lockhash.normalized_spec(read_text_lf(workdir.spec_path)))
     return None
 
 
-# ---------- typed digests: computed only by dda (M1) ----------
+# ---------- typed digests: computed only by dda ----------
 
-def _review_history_digest(wd: Workdir) -> str:
+def _review_history_digest(workdir: Workdir) -> str:
     """Digest of the teardown-stage review history (goldfish calls + self re-reads).
 
     Scoped to teardown on purpose: an amendment approved at DECIDE must not
@@ -144,52 +144,52 @@ def _review_history_digest(wd: Workdir) -> str:
     """
     from . import review as _review
     try:
-        teardown_calls = _review.existing_calls(wd, "teardown")
+        teardown_calls = _review.existing_calls(workdir, "teardown")
     except (DdaError, OSError):
         teardown_calls = []
     try:
-        self_dir = wd.analysis / "reviews" / "self"
+        self_dir = workdir.analysis / "reviews" / "self"
         self_manifest = sorted(p.name for p in self_dir.iterdir() if p.is_file()) if self_dir.is_dir() else []
     except OSError:
         self_manifest = []
-    canon = json.dumps({"calls": teardown_calls, "self": self_manifest}, sort_keys=True, default=str)
-    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+    canonical_json = json.dumps({"calls": teardown_calls, "self": self_manifest}, sort_keys=True, default=str)
+    return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
 
 
-def _ledger_last_lock(wd: Workdir) -> dict | None:
+def _ledger_last_lock(workdir: Workdir) -> dict | None:
     from . import ledger as _ledger
     try:
-        return _ledger.last_lock_record(wd)
+        return _ledger.last_lock_record(workdir)
     except (DdaError, OSError):
         return None
 
 
-def _amendment_payload(wd: Workdir) -> tuple[str, str]:
+def _amendment_payload(workdir: Workdir) -> tuple[str, str]:
     from . import ledger as _ledger
     try:
-        comp = lockhash.compute(wd)
+        lock_components = lockhash.compute(workdir)
     except DdaError as exc:
         raise DdaError(f"cannot digest the amendment: {exc}") from None
-    prev = "genesis"
+    prev_lock_hash = "genesis"
     try:
-        recs = [r for r in chain.read_records(_ledger.ledger_path(wd))
+        lock_records = [r for r in chain.read_records(_ledger.ledger_path(workdir))
                 if r.get("type") in ("lock", "amendment") and isinstance(r.get("version"), int)]
-        cur_v = (_ledger_last_lock(wd) or {}).get("version")
-        older = [r for r in recs if isinstance(cur_v, int) and r["version"] < cur_v]
-        if older:
-            prev = max(older, key=lambda r: r["version"]).get("lock_hash") or "genesis"
+        current_version = (_ledger_last_lock(workdir) or {}).get("version")
+        older_records = [r for r in lock_records if isinstance(current_version, int) and r["version"] < current_version]
+        if older_records:
+            prev_lock_hash = max(older_records, key=lambda r: r["version"]).get("lock_hash") or "genesis"
     except (DdaError, OSError):
         pass
     try:
-        lock = _ledger_last_lock(wd)
-        reason = str((lock or {}).get("reason") or "")
+        spec_lock_record = _ledger_last_lock(workdir)
+        reason = str((spec_lock_record or {}).get("reason") or "")
     except (DdaError, OSError):
         reason = ""
     payload = json.dumps({
-        "prev_lock_hash": prev,
-        "spec_hash": comp.spec_hash,
+        "prev_lock_hash": prev_lock_hash,
+        "spec_hash": lock_components.spec_hash,
         "reason": reason,
-        "review_history_digest": _review_history_digest(wd),
+        "review_history_digest": _review_history_digest(workdir),
     }, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
 
@@ -205,9 +205,9 @@ def _split_case_sections(text: str) -> dict[str, str]:
     current = "__preamble__"
     sections[current] = []
     for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        m = re.match(r"^##\s+(.+?)\s*#*\s*$", line)
-        if m:
-            current = m.group(1).strip().rstrip(":").strip().lower()
+        header_match = re.match(r"^##\s+(.+?)\s*#*\s*$", line)
+        if header_match:
+            current = header_match.group(1).strip().rstrip(":").strip().lower()
             sections.setdefault(current, [])
             continue
         sections[current].append(line)
@@ -223,17 +223,17 @@ def _case_trigger_list(sections: dict[str, str]) -> list[str]:
         # Only key-list lines count: "-" bullets or an explicit
         # "Trigger keys:" line. Prose around them is ignored.
         for line in blob.splitlines():
-            s = line.strip()
-            if s.lower().startswith("trigger keys:"):
-                s = s.split(":", 1)[1]
-            elif s.startswith("-"):
-                s = s[1:].strip()
+            stripped = line.strip()
+            if stripped.lower().startswith("trigger keys:"):
+                stripped = stripped.split(":", 1)[1]
+            elif stripped.startswith("-"):
+                stripped = stripped[1:].strip()
             else:
                 continue
-            for t in re.split(r"[,;]", s):
-                t = t.strip().strip("- \t")
-                if t:
-                    found.append(t)
+            for trigger in re.split(r"[,;]", stripped):
+                trigger = trigger.strip().strip("- \t")
+                if trigger:
+                    found.append(trigger)
 
     _split_blob(sections.get("trigger keys", ""))
     for line in sections.get("__preamble__", "").splitlines():
@@ -243,14 +243,14 @@ def _case_trigger_list(sections: dict[str, str]) -> list[str]:
 
 
 def _case_question(sections: dict[str, str]) -> str:
-    q = sections.get("review question", "").strip()
-    if q:
+    question_section = sections.get("review question", "").strip()
+    if question_section:
         body = "\n".join(
-            ln for ln in q.splitlines()
+            ln for ln in question_section.splitlines()
             if not ln.strip().lower().startswith("review question:")
         ).strip()
         inline = next(
-            (ln.split(":", 1)[1].strip() for ln in q.splitlines()
+            (ln.split(":", 1)[1].strip() for ln in question_section.splitlines()
              if ln.strip().lower().startswith("review question:")), "")
         return body or inline
     for line in sections.get("__preamble__", "").splitlines():
@@ -285,12 +285,12 @@ def canonical_case(text: str) -> str:
     return _canonical_case(text)
 
 
-def _correction_payload(wd: Workdir, selector: str) -> tuple[str, str]:
-    case = wd.root / "evals" / "corrections" / selector / "case.md"
-    if not case.is_file():
+def _correction_payload(workdir: Workdir, selector: str) -> tuple[str, str]:
+    case_path = workdir.root / "evals" / "corrections" / selector / "case.md"
+    if not case_path.is_file():
         raise DdaError(f"no correction case {selector!r} at evals/corrections/{selector}/case.md")
     try:
-        payload = _canonical_case(case.read_text(encoding="utf-8"))
+        payload = _canonical_case(case_path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise DdaError(f"cannot read correction case {selector!r}: {exc}") from None
     if not _case_trigger_list(_split_case_sections(payload)):
@@ -298,65 +298,65 @@ def _correction_payload(wd: Workdir, selector: str) -> tuple[str, str]:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
 
 
-def _definition_payload(wd: Workdir, selector: str) -> tuple[str, str]:
+def _definition_payload(workdir: Workdir, selector: str) -> tuple[str, str]:
     try:
-        entry = (wd.definitions / f"{selector}.md").read_text(encoding="utf-8")
+        definition_text = (workdir.definitions / f"{selector}.md").read_text(encoding="utf-8")
     except OSError:
         raise DdaError(f"no registry definition {selector!r} (definitions/{selector}.md)") from None
-    payload = lockhash.normalize_ws(entry) + "\n"
+    payload = lockhash.normalize_ws(definition_text) + "\n"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
 
 
-def release_reports(wd: Workdir) -> dict[str, str]:
+def release_reports(workdir: Workdir) -> dict[str, str]:
     """Report scope hashed into the signoff digest (mirrors the G8 scope)."""
-    out: dict[str, str] = {}
-    answer = wd.analysis / "answer.md"
-    if answer.is_file():
+    report_hashes: dict[str, str] = {}
+    answer_path = workdir.analysis / "answer.md"
+    if answer_path.is_file():
         try:
-            out[".analysis/answer.md"] = hashlib.sha256(answer.read_bytes()).hexdigest()
+            report_hashes[".analysis/answer.md"] = hashlib.sha256(answer_path.read_bytes()).hexdigest()
         except OSError:
             pass
-    repdir = wd.root / "reports"
-    if repdir.is_dir():
-        for p in sorted(repdir.rglob("*.md")):
-            if not p.is_file():
+    reports_dir = workdir.root / "reports"
+    if reports_dir.is_dir():
+        for report_path in sorted(reports_dir.rglob("*.md")):
+            if not report_path.is_file():
                 continue
             try:
-                rel = p.relative_to(wd.root).as_posix()
+                relpath = report_path.relative_to(workdir.root).as_posix()
             except ValueError:
                 continue
             try:
-                out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+                report_hashes[relpath] = hashlib.sha256(report_path.read_bytes()).hexdigest()
             except OSError:
                 continue
-    return out
+    return report_hashes
 
 
-def _signoff_payload(wd: Workdir) -> tuple[str, str]:
-    lock = _ledger_last_lock(wd)
-    if not lock:
+def _signoff_payload(workdir: Workdir) -> tuple[str, str]:
+    spec_lock_record = _ledger_last_lock(workdir)
+    if not spec_lock_record:
         raise DdaError("no lock yet; run `dda lock` before approving a signoff")
     from . import evaluate as _evaluate
-    verdicts = _evaluate.evaluate(wd, through="G7")["verdicts"]
-    partial = _evaluate.verdict_digest(verdicts)
-    verify_file = wd.analysis / "verify.md"
+    verdicts = _evaluate.evaluate(workdir, through="G7")["verdicts"]
+    verdict_hash = _evaluate.verdict_digest(verdicts)
+    verify_file = workdir.analysis / "verify.md"
     try:
         verify_hash = hashlib.sha256(verify_file.read_bytes()).hexdigest() if verify_file.is_file() else ""
     except OSError:
         verify_hash = ""
-    reports = release_reports(wd)
+    reports = release_reports(workdir)
     if not reports:
         raise DdaError("no report to sign off on (write .analysis/answer.md or reports/<slug>.md)")
     payload = json.dumps({
-        "lock_hash": lock.get("lock_hash"),
+        "lock_hash": spec_lock_record.get("lock_hash"),
         "verify_hash": verify_hash,
-        "verdict_digest": partial,
+        "verdict_digest": verdict_hash,
         "reports": reports,
     }, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
 
 
-def _plan_payload(wd: Workdir) -> tuple[str, str]:
+def _plan_payload(workdir: Workdir) -> tuple[str, str]:
     """The plan packet's digest: bound spec sections + config + definitions.
 
     One yes covers the tier, the spec, the config, and the metric
@@ -364,23 +364,23 @@ def _plan_payload(wd: Workdir) -> tuple[str, str]:
     edit to any bound section or to config.yaml changes the digest, so the
     old yes no longer covers it; an edit to a free section does not.
     """
-    if not wd.spec_path.is_file():
+    if not workdir.spec_path.is_file():
         raise DdaError("no spec.md; `dda plan` needs the spec first")
-    sections = lockhash.parse_sections(read_text_lf(wd.spec_path))
+    sections = lockhash.parse_sections(read_text_lf(workdir.spec_path))
     bound = {name: lockhash.normalize_ws(body) for name, body in sections.items()
              if name != lockhash.PREAMBLE and name not in FREE_SECTIONS}
     definitions: dict[str, str] = {}
     for pin in sorted({m.group(0) for m in lockhash.PIN_RE.finditer(sections.get("Metrics", ""))}):
-        _d, text, _proposed = lockhash.resolve_pin_any(wd, pin)
+        _digest, text, _proposed = lockhash.resolve_pin_any(workdir, pin)
         definitions[pin] = text
     payload = json.dumps({"format": "dda-plan-v1",
                           "spec_bound": json.dumps(bound, sort_keys=True),
-                          "config": read_text_lf(wd.config_path),
+                          "config": read_text_lf(workdir.config_path),
                           "definitions": definitions}, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest(), payload
 
 
-def _merge_proposals(wd: Workdir, short: str) -> list[str]:
+def _merge_proposals(workdir: Workdir, short_digest: str) -> list[str]:
     """Copy every pinned proposal into the registry, committed on its own.
 
     Runs inside the human's `dda approve plan` (F3(a)), so defguard still
@@ -388,48 +388,48 @@ def _merge_proposals(wd: Workdir, short: str) -> list[str]:
     verbatim, so the pins resolve identically afterwards and the plan digest
     does not move.
     """
-    sections = lockhash.parse_sections(read_text_lf(wd.spec_path))
+    sections = lockhash.parse_sections(read_text_lf(workdir.spec_path))
     merged: list[str] = []
     for pin in sorted({m.group(0) for m in lockhash.PIN_RE.finditer(sections.get("Metrics", ""))}):
-        _d, _text, proposed = lockhash.resolve_pin_any(wd, pin)
+        _digest, _text, proposed = lockhash.resolve_pin_any(workdir, pin)
         if not proposed:
             continue
         name = lockhash.PIN_RE.fullmatch(pin).group(1)
-        src = wd.definitions / "proposals" / f"{name}.md"
-        dst = wd.definitions / f"{name}.md"
-        if not src.is_file():
+        proposal_path = workdir.definitions / "proposals" / f"{name}.md"
+        registry_path = workdir.definitions / f"{name}.md"
+        if not proposal_path.is_file():
             raise DdaError(f"pin {pin} resolved to a proposal that has since disappeared "
-                           f"({src}); re-run `dda plan`")
-        dst.write_bytes(src.read_bytes())
-        merged.append(dst.relative_to(wd.root).as_posix())
+                           f"({proposal_path}); re-run `dda plan`")
+        registry_path.write_bytes(proposal_path.read_bytes())
+        merged.append(registry_path.relative_to(workdir.root).as_posix())
     if not merged:
         return []
     from . import deviations as _deviations
     from . import ledger as _ledger
     try:
-        rec = _deviations.append(wd, "call",
+        deviation_record = _deviations.append(workdir, "call",
                                  f"merged {len(merged)} proposed definition(s) into the registry",
-                                 f"`dda approve plan {short}` merges the pins the plan resolved",
+                                 f"`dda approve plan {short_digest}` merges the pins the plan resolved",
                                  commit=False)
-        if rec:
-            merged = merged + [_deviations.log_path(wd).relative_to(wd.root).as_posix()]
+        if deviation_record:
+            merged = merged + [_deviations.log_path(workdir).relative_to(workdir.root).as_posix()]
     except (DdaError, OSError):
         pass  # the merge is the promise; the deviation is best effort
-    r = _git(wd, "add", "--", *merged)
-    if r.returncode != 0:
-        raise DdaError(f"staging the merged definitions failed ({(r.stderr or r.stdout).strip()[:200]})")
-    trailers = _ledger.chain_head_trailers(wd)
-    msg = f"dda merge definitions for plan {short}"
+    add_proc = _git(workdir, "add", "--", *merged)
+    if add_proc.returncode != 0:
+        raise DdaError(f"staging the merged definitions failed ({(add_proc.stderr or add_proc.stdout).strip()[:200]})")
+    trailers = _ledger.chain_head_trailers(workdir)
+    commit_message = f"dda merge definitions for plan {short_digest}"
     if trailers:
-        msg += "\n\n" + "\n".join(trailers)
-    c = _git(wd, *_commit_user(wd), "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
-             "commit", "--no-verify", "-q", "-m", msg, "--", *merged)
-    if c.returncode != 0:
-        raise DdaError(f"committing the merged definitions failed ({(c.stderr or c.stdout).strip()[-300:]})")
+        commit_message += "\n\n" + "\n".join(trailers)
+    commit_proc = _git(workdir, *_commit_user(workdir), "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
+             "commit", "--no-verify", "-q", "-m", commit_message, "--", *merged)
+    if commit_proc.returncode != 0:
+        raise DdaError(f"committing the merged definitions failed ({(commit_proc.stderr or commit_proc.stdout).strip()[-300:]})")
     return merged
 
 
-def canonical_payload(wd: Workdir, kind: str, selector: str | None = None) -> tuple[str, str]:
+def canonical_payload(workdir: Workdir, kind: str, selector: str | None = None) -> tuple[str, str]:
     """The (digest, canonical payload) the current workdir state requires.
 
     The ONLY place digests are computed. Raises DdaError when the digest is
@@ -437,46 +437,46 @@ def canonical_payload(wd: Workdir, kind: str, selector: str | None = None) -> tu
     """
     check_kind_artifact(kind)
     if kind == "config":
-        return lockhash.config_hash(wd), read_text_lf(wd.config_path)
+        return lockhash.config_hash(workdir), read_text_lf(workdir.config_path)
     if kind in ("spec", "tier"):
-        if not wd.spec_path.is_file():
+        if not workdir.spec_path.is_file():
             raise DdaError(f"no spec.md; cannot digest {kind}")
-        payload = lockhash.normalized_spec(read_text_lf(wd.spec_path))
+        payload = lockhash.normalized_spec(read_text_lf(workdir.spec_path))
         return lockhash.sha256_hex(payload), payload
     if kind == "amendment":
-        return _amendment_payload(wd)
+        return _amendment_payload(workdir)
     if kind == "correction":
         if not selector:
             raise DdaError("`dda approve correction` needs a case selector (e.g. `dda approve correction 001`)")
-        return _correction_payload(wd, selector)
+        return _correction_payload(workdir, selector)
     if kind == "definition":
         if not selector:
             raise DdaError("`dda approve definition` needs a definition name")
-        return _definition_payload(wd, selector)
+        return _definition_payload(workdir, selector)
     if kind == "signoff":
-        return _signoff_payload(wd)
+        return _signoff_payload(workdir)
     if kind == "plan":
-        return _plan_payload(wd)
+        return _plan_payload(workdir)
     raise DdaError(f"unknown approval kind {kind!r}")
 
 
-def current_digest(wd: Workdir, kind: str, selector: str | None = None) -> str | None:
+def current_digest(workdir: Workdir, kind: str, selector: str | None = None) -> str | None:
     """Digest for the current state, or None when not computable."""
     try:
-        return canonical_payload(wd, kind, selector)[0]
+        return canonical_payload(workdir, kind, selector)[0]
     except (DdaError, OSError):
         return None
 
 
 # ---------- git plumbing ----------
 
-def _git(wd: Workdir, *args, check=True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(wd.root), *args],
+def _git(workdir: Workdir, *args, check=True) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(workdir.root), *args],
                           capture_output=True, text=True, check=False)
 
 
-def _git_ok(wd: Workdir, *args) -> bool:
-    return _git(wd, *args, check=False).returncode == 0
+def _git_ok(workdir: Workdir, *args) -> bool:
+    return _git(workdir, *args, check=False).returncode == 0
 
 
 # Two path spaces meet here. Every `rel` dda builds (approval_rel, the
@@ -487,35 +487,35 @@ def _git_ok(wd: Workdir, *args) -> bool:
 # from git. `_only_added_file` therefore strips the workdir's repo prefix
 # (`git rev-parse --show-prefix`, "" at the root) so callers only ever see
 # workdir-relative paths, and blobs are read via `_show_blob`, which uses
-# git's `<rev>:./<path>` form (resolved against `-C wd.root`, i.e. the
+# git's `<rev>:./<path>` form (resolved against `-C workdir.root`, i.e. the
 # workdir) instead of the root-relative `<rev>:<path>`.
 
-def _repo_prefix(wd: Workdir) -> str | None:
+def _repo_prefix(workdir: Workdir) -> str | None:
     """The workdir's path relative to the git repo root, POSIX with a
     trailing slash ("analysis/"), "" when the workdir is the root, None
     when not in a repo."""
-    r = _git(wd, "rev-parse", "--show-prefix")
-    if r.returncode != 0:
+    git_proc = _git(workdir, "rev-parse", "--show-prefix")
+    if git_proc.returncode != 0:
         return None
-    return r.stdout.strip().replace("\\", "/")
+    return git_proc.stdout.strip().replace("\\", "/")
 
 
-def _show_blob(wd: Workdir, sha: str, rel: str) -> subprocess.CompletedProcess:
+def _show_blob(workdir: Workdir, sha: str, relpath: str) -> subprocess.CompletedProcess:
     """`git show <sha>:<rel>` for a WORKDIR-relative `rel` (see above)."""
-    return _git(wd, "show", f"{sha}:./{rel}")
+    return _git(workdir, "show", f"{sha}:./{relpath}")
 
 
 # ---------- dda approve ----------
 
-def _approver_names(cfg: dict) -> list[str]:
+def _approver_names(config: dict) -> list[str]:
     """Configured approver handles (display + `--who` default). No key material."""
-    out: list[str] = []
-    for a in cfg.get("approvers") or []:
-        if isinstance(a, dict):
-            name = str(a.get("name") or "").strip()
+    names: list[str] = []
+    for entry in config.get("approvers") or []:
+        if isinstance(entry, dict):
+            name = str(entry.get("name") or "").strip()
             if name:
-                out.append(name)
-    return out
+                names.append(name)
+    return names
 
 
 def _now() -> str:
@@ -539,25 +539,25 @@ def _as_instant(value: str) -> tuple[datetime, bool]:
     raw = str(value).strip()
     date_only = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw))
     try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        timestamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
         raise DdaError(f"cannot read approval time {value!r}") from None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.now().astimezone().tzinfo)
-    return dt, date_only
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=datetime.now().astimezone().tzinfo)
+    return timestamp, date_only
 
 
 def _reject_when_after_record(when_said: str, recorded_at: str) -> None:
     """A yes cannot be said after the record that captures it was written."""
     said, date_only = _as_instant(when_said)
     written, _ = _as_instant(recorded_at)
-    late = said.date() > written.date() if date_only else said > written
-    if late:
+    said_after_record = said.date() > written.date() if date_only else said > written
+    if said_after_record:
         raise DdaError(f"--when {when_said} is later than the record time {recorded_at}; "
                        "a chat yes cannot be recorded before it was said")
 
 
-def approval_fields(rec: dict) -> dict:
+def approval_fields(approval_record: dict) -> dict:
     """Who said yes, when, and the words — from a record of any format.
 
     v3 records carry an `approval` block, the only shape that is a chat yes.
@@ -565,55 +565,55 @@ def approval_fields(rec: dict) -> dict:
     format: `legacy` marks them, and `verify_approval` fails them closed as
     MALFORMED rather than reporting anything they did not say.
     """
-    blk = rec.get("approval")
-    if isinstance(blk, dict):
-        return {"who": str(blk.get("who") or ""), "when": str(blk.get("when") or ""),
-                "yes": str(blk.get("yes") or ""), "recorded_at": str(blk.get("recorded_at") or ""),
+    approval_block = approval_record.get("approval")
+    if isinstance(approval_block, dict):
+        return {"who": str(approval_block.get("who") or ""), "when": str(approval_block.get("when") or ""),
+                "yes": str(approval_block.get("yes") or ""), "recorded_at": str(approval_block.get("recorded_at") or ""),
                 "legacy": False}
     who = ""
-    when = str(rec.get("created_at") or "")
-    for block in ("chat", "telegram"):
-        b = rec.get(block)
-        if isinstance(b, dict) and b.get("approver"):
-            who = str(b.get("approver"))
-            when = str(b.get("confirmed_at") or when)
+    when = str(approval_record.get("created_at") or "")
+    for channel_name in ("chat", "telegram"):
+        channel_block = approval_record.get(channel_name)
+        if isinstance(channel_block, dict) and channel_block.get("approver"):
+            who = str(channel_block.get("approver"))
+            when = str(channel_block.get("confirmed_at") or when)
             break
     if not who:
-        names = [str(a.get("name")) for a in (rec.get("approvers") or [])
+        names = [str(a.get("name")) for a in (approval_record.get("approvers") or [])
                  if isinstance(a, dict) and a.get("name")]
         who = names[0] if names else ""
-    return {"who": who, "when": when, "yes": "", "recorded_at": str(rec.get("created_at") or ""),
+    return {"who": who, "when": when, "yes": "", "recorded_at": str(approval_record.get("created_at") or ""),
             "legacy": True}
 
 
-def _commit_user(wd: Workdir) -> list[str]:
-    if not _git(wd, "config", "--get", "user.email").stdout.strip():
+def _commit_user(workdir: Workdir) -> list[str]:
+    if not _git(workdir, "config", "--get", "user.email").stdout.strip():
         return ["-c", "user.name=dda", "-c", "user.email=dda@localhost"]
     return []
 
 
-def _retire_tracked_record(wd: Workdir, rel: str, why: str) -> str | None:
+def _retire_tracked_record(workdir: Workdir, relpath: str, reason: str) -> str | None:
     """Delete a tracked approval file in its own commit, so the next record
     can be added cleanly (`_only_added_file` keeps its one-added-file
     invariant). Returns the commit sha, or None when nothing was tracked."""
-    if not _git(wd, "ls-files", "--", rel).stdout.strip():
+    if not _git(workdir, "ls-files", "--", relpath).stdout.strip():
         return None
     from . import ledger as _ledger
-    msg = f"dda retire approval record {rel}\n\n{why}"
-    trailers = _ledger.chain_head_trailers(wd)
+    commit_message = f"dda retire approval record {relpath}\n\n{reason}"
+    trailers = _ledger.chain_head_trailers(workdir)
     if trailers:
-        msg += "\n\n" + "\n".join(trailers)
-    r = _git(wd, "rm", "-q", "--", rel)
-    if r.returncode != 0:
-        raise DdaError(f"cannot remove the old approval file {rel} ({r.stderr.strip()[-200:]})")
-    r = _git(wd, *_commit_user(wd), "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
-             "commit", "--no-verify", "-q", "-m", msg, "--", rel)
-    if r.returncode != 0:
-        raise DdaError(f"committing the retirement of {rel} failed ({r.stderr.strip()[-200:]})")
-    return _git(wd, "rev-parse", "HEAD").stdout.strip()
+        commit_message += "\n\n" + "\n".join(trailers)
+    rm_proc = _git(workdir, "rm", "-q", "--", relpath)
+    if rm_proc.returncode != 0:
+        raise DdaError(f"cannot remove the old approval file {relpath} ({rm_proc.stderr.strip()[-200:]})")
+    commit_proc = _git(workdir, *_commit_user(workdir), "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
+             "commit", "--no-verify", "-q", "-m", commit_message, "--", relpath)
+    if commit_proc.returncode != 0:
+        raise DdaError(f"committing the retirement of {relpath} failed ({commit_proc.stderr.strip()[-200:]})")
+    return _git(workdir, "rev-parse", "HEAD").stdout.strip()
 
 
-def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
+def do_approve(workdir: Workdir, kind: str, artifact: str | None = None,
                who: str | None = None, yes: str | None = None,
                when: str | None = None, message: str | None = None) -> dict:
     """Record your chat yes for the current content and commit the record.
@@ -626,7 +626,7 @@ def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
     `artifact`, when given, is a selector (correction case id, definition
     name) or must equal the computed digest — free-form tokens are rejected.
     """
-    wd.require_initialized()
+    workdir.require_initialized()
     check_kind_artifact(kind, artifact)
     words = str(yes or "").strip()
     if not words:
@@ -636,7 +636,7 @@ def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
         raise DdaError("approval notes must not contain `Dda-...:` lines: the note becomes the "
                        "commit message, so such a line would forge commit trailers")
     selector = artifact if kind in ("correction", "definition") else None
-    digest, payload = canonical_payload(wd, kind, selector)
+    digest, payload = canonical_payload(workdir, kind, selector)
     if artifact is not None and kind not in ("correction", "definition"):
         if not _DIGEST16_RE.match(artifact):
             raise DdaError(f"explicit artifact tokens are removed: `dda approve {kind}` computes "
@@ -646,56 +646,56 @@ def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
             raise DdaError(f"explicit artifact tokens are removed: `dda approve {kind}` computes "
                            f"the digest from current state (current {digest[:16]}, got {artifact[:16]})")
     try:
-        cfg = load_config(wd)
+        config = load_config(workdir)
     except DdaError as exc:
         raise DdaError(f"cannot approve with an invalid config.yaml: {exc}") from None
-    names = _approver_names(cfg)
-    who_name = " ".join(str(who or "").split()) or (names[0] if len(names) == 1 else "")
+    approver_names = _approver_names(config)
+    who_name = " ".join(str(who or "").split()) or (approver_names[0] if len(approver_names) == 1 else "")
     if not who_name:
         raise DdaError("say who said yes with --who NAME"
-                       + (f" (configured approvers: {', '.join(names)})" if names else ""))
+                       + (f" (configured approvers: {', '.join(approver_names)})" if approver_names else ""))
     if len(who_name) > 64 or not re.match(r"^[A-Za-z0-9_.\- ]+$", who_name):
         raise DdaError(f"--who must be a handle (letters, digits, _.- and spaces), got {who_name!r}")
-    if names:
+    if approver_names:
         # `approvers:` is the list of who may say yes (§4.5). When it is
         # configured, a name outside it is not an approver, whatever the
         # record would say. Match case-insensitively, keep the configured
         # spelling so the footer and index name the configured handle.
-        canonical = {n.casefold(): n for n in names}
-        match = canonical.get(who_name.casefold())
-        if match is None:
+        canonical_names = {n.casefold(): n for n in approver_names}
+        matched_name = canonical_names.get(who_name.casefold())
+        if matched_name is None:
             raise DdaError(f"--who {who_name!r} is not a configured approver "
-                           f"(approvers: {', '.join(names)}); add the name to config.yaml "
+                           f"(approvers: {', '.join(approver_names)}); add the name to config.yaml "
                            "under approvers: if that person may say yes (§4.5)")
-        who_name = match
+        who_name = matched_name
     when_said = _normalize_when(when)
     recorded_at = _now()
     _reject_when_after_record(when_said, recorded_at)
-    short = digest[:16]
-    rel = approval_rel(kind, short)
-    path = approval_path(wd, kind, short)
-    if _git(wd, "rev-parse", "--show-toplevel").returncode != 0:
-        raise DdaError(f"{wd.root} is not a git repo; approvals must be committable")
+    short_digest = digest[:16]
+    relpath = approval_rel(kind, short_digest)
+    record_path = approval_path(workdir, kind, short_digest)
+    if _git(workdir, "rev-parse", "--show-toplevel").returncode != 0:
+        raise DdaError(f"{workdir.root} is not a git repo; approvals must be committable")
     # F3(a): the plan yes also merges the definitions it pinned, in a commit
     # of its own, so the approval commit below still adds exactly one file.
     if kind == "plan":
-        _merge_proposals(wd, short)
+        _merge_proposals(workdir, short_digest)
     # A record for this exact digest already committed: a v3 record with the
     # words is final (refuse a silent second yes); anything older (v1/v2,
     # signed/unsigned/channel) is retired in its own commit and replaced, so
     # this exact state ends up with a verbatim chat yes on file.
-    if path.is_file():
+    if record_path.is_file():
         try:
-            old = json.loads(path.read_text(encoding="utf-8"))
+            existing_record = json.loads(record_path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
-            old = None
-        if isinstance(old, dict) and _record_digest(old) == digest:
-            if old.get("format") == FORMAT and str((old.get("approval") or {}).get("yes") or "").strip():
-                c = _git(wd, "log", "--diff-filter=A", "--format=%H", "--", rel).stdout.strip()
-                raise DdaError(f"{rel} already carries a recorded chat yes"
-                               + (f" (commit {c.splitlines()[0][:12]})" if c else "")
+            existing_record = None
+        if isinstance(existing_record, dict) and _record_digest(existing_record) == digest:
+            if existing_record.get("format") == FORMAT and str((existing_record.get("approval") or {}).get("yes") or "").strip():
+                existing_commits = _git(workdir, "log", "--diff-filter=A", "--format=%H", "--", relpath).stdout.strip()
+                raise DdaError(f"{relpath} already carries a recorded chat yes"
+                               + (f" (commit {existing_commits.splitlines()[0][:12]})" if existing_commits else "")
                                + f"; `dda approved {kind}` shows it")
-            _retire_tracked_record(wd, rel, f"pre chat-yes record for {kind} {short} replaced")
+            _retire_tracked_record(workdir, relpath, f"pre chat-yes record for {kind} {short_digest} replaced")
     record = {
         "format": FORMAT,
         "kind": kind,
@@ -703,126 +703,122 @@ def do_approve(wd: Workdir, kind: str, artifact: str | None = None,
         "artifact": digest,  # compat alias; filename and binding key is the digest
         "selector": selector,
         "payload": payload,
-        "workdir_id": wd.id,
-        "config_hash": lockhash.config_hash(wd),
-        "spec_hash": current_artifact(wd, "spec"),
+        "workdir_id": workdir.id,
+        "config_hash": lockhash.config_hash(workdir),
+        "spec_hash": current_artifact(workdir, "spec"),
         "approval": {"who": who_name, "when": when_said, "yes": words,
                      "recorded_at": recorded_at},
         "method": METHOD_CHAT_YES,
         "created_at": recorded_at,
         "note": message or "",
     }
-    approvals_dir(wd).mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    approvals_dir(workdir).mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     from . import ledger as _ledger
-    trailers = _ledger.chain_head_trailers(wd)  # M7: pin chain lengths in the commit message
-    msg = message or f"dda record approval {kind} {short}: chat yes from {who_name} at {when_said}"
+    # Pin chain lengths in the commit message so a later restore of an
+    # older prefix fails closed against git history.
+    trailers = _ledger.chain_head_trailers(workdir)
+    commit_message = message or f"dda record approval {kind} {short_digest}: chat yes from {who_name} at {when_said}"
     if trailers:
-        msg = msg + "\n\n" + "\n".join(trailers)
-    _git(wd, "add", "--", rel)
-    r = _git(wd, *_commit_user(wd), "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
-             "commit", "--no-verify", "-q", "-m", msg, "--", rel)
-    if r.returncode != 0:
-        err = (r.stderr or r.stdout).strip()[-400:]
-        raise DdaError(f"committing the approval failed ({err})")
-    sha = _git(wd, "rev-parse", "HEAD").stdout.strip()
-    # The commit must add exactly this one approval file (M7 checkpoints
-    # ride in the commit message, never the tree).
-    if _only_added_file(wd, sha) != rel:
-        raise DdaError(f"approval commit {sha[:12]} touches more than {rel}; "
+        commit_message = commit_message + "\n\n" + "\n".join(trailers)
+    _git(workdir, "add", "--", relpath)
+    commit_proc = _git(workdir, *_commit_user(workdir), "-c", "commit.gpgsign=false", "-c", "tag.gpgSign=false",
+             "commit", "--no-verify", "-q", "-m", commit_message, "--", relpath)
+    if commit_proc.returncode != 0:
+        commit_error = (commit_proc.stderr or commit_proc.stdout).strip()[-400:]
+        raise DdaError(f"committing the approval failed ({commit_error})")
+    commit_sha = _git(workdir, "rev-parse", "HEAD").stdout.strip()
+    # The commit must add exactly this one approval file: chain checkpoints
+    # ride in the commit message, never the tree.
+    if _only_added_file(workdir, commit_sha) != relpath:
+        raise DdaError(f"approval commit {commit_sha[:12]} touches more than {relpath}; "
                        "an approval commit must add exactly one approval file (§4.5)")
-    return {"kind": kind, "artifact": digest, "digest": digest, "file": rel,
-            "commit": sha, "who": who_name, "when": when_said, "yes": words,
+    return {"kind": kind, "artifact": digest, "digest": digest, "file": relpath,
+            "commit": commit_sha, "who": who_name, "when": when_said, "yes": words,
             "recorded_at": recorded_at, "method": METHOD_CHAT_YES}
 
 
-def _only_added_file(wd: Workdir, sha: str, prefix: str | None = None) -> str | None:
+def _only_added_file(workdir: Workdir, sha: str, prefix: str | None = None) -> str | None:
     """The single approval file added by commit `sha`, WORKDIR-relative, else None.
 
     Exact: the commit must add exactly one file and touch nothing else
-    (M7 checkpoints ride in the commit message as Dda-Chain-Head
+    (chain checkpoints ride in the commit message as Dda-Chain-Head
     trailers, never the tree) — anything else disqualifies the commit.
     Git reports repo-root-relative paths; the workdir's repo prefix is
     stripped (pass `prefix` to reuse one `_repo_prefix` lookup across a
     loop). A file added outside this workdir is not ours: None.
     """
     if prefix is None:
-        prefix = _repo_prefix(wd)
+        prefix = _repo_prefix(workdir)
         if prefix is None:
             return None
-    r = _git(wd, "show", "--pretty=format:", "--name-status", sha)
-    lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
-    added = []
-    for ln in lines:
-        m = re.match(r"^A\t(.*)$", ln)
-        if m:
-            added.append(m.group(1).replace("\\", "/"))
+    show_proc = _git(workdir, "show", "--pretty=format:", "--name-status", sha)
+    lines = [line for line in show_proc.stdout.splitlines() if line.strip()]
+    added_paths = []
+    for line in lines:
+        added_match = re.match(r"^A\t(.*)$", line)
+        if added_match:
+            added_paths.append(added_match.group(1).replace("\\", "/"))
             continue
         return None
-    if len(added) != 1:
+    if len(added_paths) != 1:
         return None
-    path = added[0]
+    added_path = added_paths[0]
     if prefix:
-        if not path.startswith(prefix):
+        if not added_path.startswith(prefix):
             return None
-        path = path[len(prefix):]
-    return path
+        added_path = added_path[len(prefix):]
+    return added_path
 
 
 # ---------- dda approved ----------
 
-def _adding_commits(wd: Workdir, rel: str) -> list[str]:
-    r = _git(wd, "log", "--diff-filter=A", "--format=%H", "--", rel)
-    if r.returncode != 0:
-        return []
-    return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+def _record_digest(approval_record: dict) -> str | None:
+    digest = approval_record.get("digest") or approval_record.get("artifact")
+    return digest if isinstance(digest, str) and digest else None
 
 
-def _record_digest(rec: dict) -> str | None:
-    d = rec.get("digest") or rec.get("artifact")
-    return d if isinstance(d, str) and d else None
-
-
-def _resolve_record(wd: Workdir, kind: str, ref: str | None) -> tuple[dict | None, str | None, str | None]:
+def _resolve_record(workdir: Workdir, kind: str, ref: str | None) -> tuple[dict | None, str | None, str | None]:
     """Find the approval record for `ref` among committed approval commits.
 
-    Returns (record, commit_sha, rel). `ref` may be a digest, a digest
+    Returns (record, commit_sha, added_relpath), where added_relpath is the
+    approval file's workdir-relative path. `ref` may be a digest, a digest
     prefix, a selector (correction case id, definition name), or a legacy
     v1 artifact token. Ref None means the current digest.
     """
-    want = ref or current_digest(wd, kind)
-    if want is None:
+    target_ref = ref or current_digest(workdir, kind)
+    if target_ref is None:
         return None, None, None
-    r = _git(wd, "log", "--reverse", "--topo-order", "--diff-filter=A", "--format=%H", "--",
+    log_proc = _git(workdir, "log", "--reverse", "--topo-order", "--diff-filter=A", "--format=%H", "--",
              ".analysis/approvals")
-    shas = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else []
-    cands: list[tuple[dict, str, str]] = []
-    prefix = _repo_prefix(wd)
-    for sha in shas:
-        only = _only_added_file(wd, sha, prefix)
-        if not only or not only.startswith(f".analysis/approvals/{kind}-"):
+    commit_shas = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()] if log_proc.returncode == 0 else []
+    candidates: list[tuple[dict, str, str]] = []
+    prefix = _repo_prefix(workdir)
+    for commit_sha in commit_shas:
+        added_relpath = _only_added_file(workdir, commit_sha, prefix)
+        if not added_relpath or not added_relpath.startswith(f".analysis/approvals/{kind}-"):
             continue
         try:
-            rec = json.loads(_show_blob(wd, sha, only).stdout)
+            candidate_record = json.loads(_show_blob(workdir, commit_sha, added_relpath).stdout)
         except (ValueError, subprocess.SubprocessError):
             continue
-        if not isinstance(rec, dict) or rec.get("kind") != kind:
+        if not isinstance(candidate_record, dict) or candidate_record.get("kind") != kind:
             continue
-        d = _record_digest(rec)
-        if not d:
+        candidate_digest = _record_digest(candidate_record)
+        if not candidate_digest:
             continue
-        if d == want or d.startswith(want) or want.startswith(d):
-            cands.append((rec, sha, only))
-        elif kind in ("correction", "definition") and rec.get("selector") == want:
-            cands.append((rec, sha, only))
-    if not cands:
+        if candidate_digest == target_ref or candidate_digest.startswith(target_ref) or target_ref.startswith(candidate_digest):
+            candidates.append((candidate_record, commit_sha, added_relpath))
+        elif kind in ("correction", "definition") and candidate_record.get("selector") == target_ref:
+            candidates.append((candidate_record, commit_sha, added_relpath))
+    if not candidates:
         return None, None, None
     # Newest commit wins (re-approvals supersede).
-    cands.sort(key=lambda c: shas.index(c[1]))
-    return cands[-1]
+    candidates.sort(key=lambda c: commit_shas.index(c[1]))
+    return candidates[-1]
 
 
-def verify_approval(wd: Workdir, kind: str, artifact: str | None = None) -> dict:
+def verify_approval(workdir: Workdir, kind: str, artifact: str | None = None) -> dict:
     """Check whether a recorded yes covers the current state. Typed verdict.
 
     `state` is an `ApprovalState` value. `recorded` is True only for
@@ -831,7 +827,7 @@ def verify_approval(wd: Workdir, kind: str, artifact: str | None = None) -> dict
     it. Payload/digest comparison uses the committed copy read from git,
     never the worktree file.
     """
-    wd.require_initialized()
+    workdir.require_initialized()
     check_kind_artifact(kind, artifact)
     base = {"kind": kind, "artifact": artifact, "recorded": False,
             "state": ApprovalState.MISSING.value}
@@ -839,8 +835,8 @@ def verify_approval(wd: Workdir, kind: str, artifact: str | None = None) -> dict
     def fail(state: ApprovalState, reason: str, **extra) -> dict:
         return {**base, "state": state.value, "reason": reason, **extra}
 
-    rec, sha, rel = _resolve_record(wd, kind, artifact)
-    if rec is None:
+    approval_record, commit_sha, relpath = _resolve_record(workdir, kind, artifact)
+    if approval_record is None:
         if kind in ("correction", "definition") and artifact and not _DIGEST_RE.match(artifact):
             hint = (f'`dda approve {kind} {artifact} --yes "..."`, then '
                     f"`dda approved {kind} {artifact}`")
@@ -848,48 +844,48 @@ def verify_approval(wd: Workdir, kind: str, artifact: str | None = None) -> dict
             hint = f'`dda approve {kind} --yes "..."`, then `dda approved {kind}`'
         return fail(ApprovalState.MISSING,
                     f"no committed {kind} approval covers {artifact or 'current state'}; {hint}")
-    assert sha is not None and rel is not None
-    fields = approval_fields(rec)
-    extra = {"commit": sha, "digest": _record_digest(rec), "who": fields["who"],
+    assert commit_sha is not None and relpath is not None
+    fields = approval_fields(approval_record)
+    extra = {"commit": commit_sha, "digest": _record_digest(approval_record), "who": fields["who"],
              "when": fields["when"], "yes": fields["yes"], "recorded_at": fields["recorded_at"],
-             "legacy": fields["legacy"], "method": rec.get("method")}
+             "legacy": fields["legacy"], "method": approval_record.get("method")}
     if fields["legacy"]:
         # A record with no `approval` block (v1/v2: signed, unsigned,
         # Telegram, chat) holds no verbatim yes. It is not a chat-yes
         # approval: it never prints as one, never passes a gate, and is
         # never RECORDED — re-record it under v3 or fail closed (§4.5).
         return fail(ApprovalState.MALFORMED,
-                    f"{rel} is a pre chat-yes record with no approval block (who, when, and the "
+                    f"{relpath} is a pre chat-yes record with no approval block (who, when, and the "
                     f"exact words): it is not an approval under §4.5. Re-record it with "
                     f'`dda approve {kind} ... --yes "<your words>"`', **extra)
-    if not _git_ok(wd, "merge-base", "--is-ancestor", sha, "HEAD"):
+    if not _git_ok(workdir, "merge-base", "--is-ancestor", commit_sha, "HEAD"):
         return fail(ApprovalState.UNCOMMITTED,
-                    f"{rel} is committed as {sha[:12]} but that commit is not on this branch "
+                    f"{relpath} is committed as {commit_sha[:12]} but that commit is not on this branch "
                     "(approvals must be git commits on this branch, §4.5)", **extra)
-    path = wd.root / rel
-    if not path.is_file():
+    record_path = workdir.root / relpath
+    if not record_path.is_file():
         return fail(ApprovalState.MISSING,
-                    f"{rel} was approved in {sha[:12]} but is deleted from the workdir; "
+                    f"{relpath} was approved in {commit_sha[:12]} but is deleted from the workdir; "
                     "restore it or re-approve", **extra)
     try:
-        committed = _show_blob(wd, sha, rel).stdout
-        live = path.read_text(encoding="utf-8")
+        committed_text = _show_blob(workdir, commit_sha, relpath).stdout
+        worktree_text = record_path.read_text(encoding="utf-8")
     except OSError as exc:
-        return fail(ApprovalState.MISSING, f"{rel} is unreadable ({exc})", **extra)
-    digest = _record_digest(rec)
-    if live != committed:
+        return fail(ApprovalState.MISSING, f"{relpath} is unreadable ({exc})", **extra)
+    digest = _record_digest(approval_record)
+    if worktree_text != committed_text:
         return fail(ApprovalState.UNCOMMITTED,
-                    f"{rel} has uncommitted changes after {sha[:12]}; the committed copy governs "
+                    f"{relpath} has uncommitted changes after {commit_sha[:12]}; the committed copy governs "
                     "(commit the change or restore the file)", **extra)
-    if _only_added_file(wd, sha) != rel:
+    if _only_added_file(workdir, commit_sha) != relpath:
         return fail(ApprovalState.MALFORMED,
-                    f"{rel} is committed as {sha[:12]} but that commit touches more than {rel}; "
+                    f"{relpath} is committed as {commit_sha[:12]} but that commit touches more than {relpath}; "
                     "an approval commit adds exactly one approval file", **extra)
     # Coverage: the approved digest must equal the current digest. Only a
     # v3 record carries an embedded payload; a record without one cannot
     # bind content and fails closed (re-record under v3).
-    current = current_digest(wd, kind, rec.get("selector"))
-    if current is None:
+    expected_digest = current_digest(workdir, kind, approval_record.get("selector"))
+    if expected_digest is None:
         # Verified read: the coverage digest is recomputed from workdir
         # evidence (reports, review history, gate verdicts). When that
         # evidence does not verify (deleted/stashed chains, torn files),
@@ -899,106 +895,107 @@ def verify_approval(wd: Workdir, kind: str, artifact: str | None = None) -> dict
         # fall-through below.
         from . import ledger as _ledger
         try:
-            chain_problems, _merged = _ledger.verify_all(wd, merge=False)
+            chain_problems, _merged = _ledger.verify_all(workdir, merge=False)
         except (DdaError, OSError):
             chain_problems = ["evidence chains unreadable"]
         if chain_problems:
             return fail(ApprovalState.STALE,
                         f"cannot recompute the current {kind} digest: evidence chains do not verify "
                         f"({chain_problems[0][:120]}); restore the workdir before re-approval", **extra)
-    if rec.get("format") != FORMAT or not isinstance(rec.get("payload"), str) or not rec["payload"]:
+    if approval_record.get("format") != FORMAT or not isinstance(approval_record.get("payload"), str) or not approval_record["payload"]:
         return fail(ApprovalState.MALFORMED,
-                    f"{rel} is not a {FORMAT} record with an embedded payload; re-record the "
+                    f"{relpath} is not a {FORMAT} record with an embedded payload; re-record the "
                     f'chat yes with `dda approve {kind} ... --yes "..."`', **extra)
-    if current is not None and digest != current:
+    if expected_digest is not None and digest != expected_digest:
         return fail(ApprovalState.STALE,
                     f"approval covers {(digest or '?')[:12]} but the current {kind} is "
-                    f"{current[:12]} (an approval of an older version does not cover this one)",
+                    f"{expected_digest[:12]} (an approval of an older version does not cover this one)",
                     **extra)
-    if isinstance(rec.get("payload"), str) and rec["payload"]:
+    if isinstance(approval_record.get("payload"), str) and approval_record["payload"]:
         # A record whose embedded payload does not hash to its own digest
         # is forged or corrupted (the digest was copied onto different
         # content): it covers nothing. STALE forces re-approval, and this
         # check runs before any state reasoning so a forged payload can
         # never count.
-        if hashlib.sha256(rec["payload"].encode("utf-8")).hexdigest() != digest:
+        if hashlib.sha256(approval_record["payload"].encode("utf-8")).hexdigest() != digest:
             return fail(ApprovalState.STALE,
-                        f"{rel} embeds a payload that does not hash to its approval digest "
+                        f"{relpath} embeds a payload that does not hash to its approval digest "
                         f"{(digest or '?')[:12]} (forged or corrupted; re-approve)", **extra)
     if not fields["who"] or not fields["when"] or not fields["yes"]:
         return fail(ApprovalState.MALFORMED,
-                    f"{rel} has no complete chat-yes record (who, when, and the exact words are "
+                    f"{relpath} has no complete chat-yes record (who, when, and the exact words are "
                     "all required); re-record it", **extra)
-    short = (digest or "")[:12]
-    reason = (f"recorded yes: {kind} {short} — {fields['who']} at {fields['when']}: "
+    short_digest = (digest or "")[:12]
+    reason = (f"recorded yes: {kind} {short_digest} — {fields['who']} at {fields['when']}: "
               f"\"{fields['yes']}\"")
     return {**base, **extra, "state": ApprovalState.RECORDED.value, "recorded": True,
             "signer": fields["who"] or None, "reason": reason}
 
 
-def approved_payload(wd: Workdir, kind: str, ref: str | None = None) -> tuple[dict, str]:
+def approved_payload(workdir: Workdir, kind: str, ref: str | None = None) -> tuple[dict, str]:
     """The approved (record, canonical payload) read from git.
 
     Gates execute this copy, never the working copy. Raises DdaError when
     no committed approval resolves.
     """
-    wd.require_initialized()
+    workdir.require_initialized()
     check_kind_artifact(kind)
-    rec, sha, rel = _resolve_record(wd, kind, ref)
-    if rec is None or sha is None or rel is None:
+    resolved_record, commit_sha, relpath = _resolve_record(workdir, kind, ref)
+    if resolved_record is None or commit_sha is None or relpath is None:
         raise DdaError(f"no committed {kind} approval covers {ref or 'current state'}")
-    if not _git_ok(wd, "merge-base", "--is-ancestor", sha, "HEAD"):
-        raise DdaError(f"{kind} approval {sha[:12]} is not on this branch")
+    if not _git_ok(workdir, "merge-base", "--is-ancestor", commit_sha, "HEAD"):
+        raise DdaError(f"{kind} approval {commit_sha[:12]} is not on this branch")
     try:
-        committed = _show_blob(wd, sha, rel).stdout
-        record = json.loads(committed)
+        committed_text = _show_blob(workdir, commit_sha, relpath).stdout
+        record = json.loads(committed_text)
     except (ValueError, subprocess.SubprocessError) as exc:
-        raise DdaError(f"{kind} approval {sha[:12]} is not readable from git ({exc})") from None
+        raise DdaError(f"{kind} approval {commit_sha[:12]} is not readable from git ({exc})") from None
     payload = record.get("payload")
     if not isinstance(payload, str) or not payload:
-        raise DdaError(f"{kind} approval {sha[:12]} embeds no canonical payload (v1 record; re-approve)")
+        raise DdaError(f"{kind} approval {commit_sha[:12]} embeds no canonical payload (v1 record; re-approve)")
     if approval_fields(record)["legacy"]:
-        raise DdaError(f"{kind} approval {sha[:12]} has no approval block (pre chat-yes record); "
+        raise DdaError(f"{kind} approval {commit_sha[:12]} has no approval block (pre chat-yes record); "
                        "re-record it with --yes (§4.5)")
     return record, payload
 
 
-def list_approvals(wd: Workdir, kind: str) -> list[dict]:
+def list_approvals(workdir: Workdir, kind: str) -> list[dict]:
     """Every committed approval commit of `kind`, oldest first.
 
-    Each entry: {record, commit, rel}. Used to enumerate bound cases and
+    Each entry: {record, commit, rel}, where rel is the approval file's
+    workdir-relative path. Used to enumerate bound cases and
     definitions from git history rather than the working dir.
     """
     check_kind_artifact(kind)
-    r = _git(wd, "log", "--reverse", "--topo-order", "--diff-filter=A", "--format=%H", "--",
+    log_proc = _git(workdir, "log", "--reverse", "--topo-order", "--diff-filter=A", "--format=%H", "--",
              ".analysis/approvals")
-    if r.returncode != 0:
+    if log_proc.returncode != 0:
         return []
-    out = []
-    prefix = _repo_prefix(wd)
-    for sha in [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]:
-        only = _only_added_file(wd, sha, prefix)
-        if not only or not only.startswith(f".analysis/approvals/{kind}-"):
+    approved_entries = []
+    prefix = _repo_prefix(workdir)
+    for commit_sha in [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()]:
+        added_relpath = _only_added_file(workdir, commit_sha, prefix)
+        if not added_relpath or not added_relpath.startswith(f".analysis/approvals/{kind}-"):
             continue
-        if not _git_ok(wd, "merge-base", "--is-ancestor", sha, "HEAD"):
+        if not _git_ok(workdir, "merge-base", "--is-ancestor", commit_sha, "HEAD"):
             continue
         try:
-            rec = json.loads(_show_blob(wd, sha, only).stdout)
+            approval_record = json.loads(_show_blob(workdir, commit_sha, added_relpath).stdout)
         except (ValueError, subprocess.SubprocessError):
             continue
-        if isinstance(rec, dict) and rec.get("kind") == kind and _record_digest(rec):
-            out.append({"record": rec, "commit": sha, "rel": only})
-    return out
+        if isinstance(approval_record, dict) and approval_record.get("kind") == kind and _record_digest(approval_record):
+            approved_entries.append({"record": approval_record, "commit": commit_sha, "rel": added_relpath})
+    return approved_entries
 
 
-def do_approved(wd: Workdir, kind: str, artifact: str | None = None) -> dict:
+def do_approved(workdir: Workdir, kind: str, artifact: str | None = None) -> dict:
     """Re-read a recorded yes and record the verdict in approvals.index.jsonl."""
     from . import ledger
     check_kind_artifact(kind)
     if artifact is None and kind in ("correction", "definition"):
         raise DdaError(f"`dda approved {kind}` needs a case/definition selector or digest")
-    verdict = verify_approval(wd, kind, artifact)
-    index_rec = {
+    verdict = verify_approval(workdir, kind, artifact)
+    index_record = {
         "type": "approval", "kind": kind, "artifact": verdict.get("digest") or artifact,
         "digest": verdict.get("digest"), "commit": verdict.get("commit"),
         "who": verdict.get("who"), "when": verdict.get("when"), "yes": verdict.get("yes"),
@@ -1006,39 +1003,39 @@ def do_approved(wd: Workdir, kind: str, artifact: str | None = None) -> dict:
         "method": verdict.get("method"),
         "reason": verdict["reason"],
     }
-    # N7: embed the canonical payload so a later history rewrite (`git
+    # Embed the canonical payload so a later history rewrite (`git
     # reset --hard`, rebase, filter-branch, update-ref) cannot drop the
     # binding — match_evals re-resolves index-known approvals from this
     # record even when the commit is no longer on the branch. Best effort:
     # a missing payload only loses the fast path (git object store next).
     try:
-        _rec, _payload = approved_payload(wd, kind, artifact)
+        _approval_record, _payload = approved_payload(workdir, kind, artifact)
         if isinstance(_payload, str) and _payload:
-            index_rec["payload"] = _payload
+            index_record["payload"] = _payload
     except DdaError:
         pass
-    chain.append(ledger.approvals_index(wd), index_rec)
+    chain.append(ledger.approvals_index(workdir), index_record)
     return verdict
 
 
-def index_approvals(wd: Workdir, kind: str) -> list[dict]:
+def index_approvals(workdir: Workdir, kind: str) -> list[dict]:
     """Every `dda approved` verdict recorded in approvals.index.jsonl.
 
     The index is an untracked chain that survives `git reset --hard` and
     rebases (unlike `git log` ancestry), so evals matching consults it to
-    keep history rewrites from unbinding cases (N7). Returns oldest first.
+    keep history rewrites from unbinding cases. Returns oldest first.
     """
     from . import ledger
     check_kind_artifact(kind)
     try:
-        recs = chain.read_records(ledger.approvals_index(wd))
+        index_records = chain.read_records(ledger.approvals_index(workdir))
     except OSError:
         return []
-    return [r for r in recs
+    return [r for r in index_records
             if isinstance(r, dict) and r.get("type") == "approval" and r.get("kind") == kind]
 
 
-def recorded_approvals(wd: Workdir) -> list[dict]:
+def recorded_approvals(workdir: Workdir) -> list[dict]:
     """LIVE recorded-yes verdicts, one per kind that has one (re-checked now).
 
     Rebuilt from `verify_approval` per kind, never from the verdict index: a
@@ -1046,27 +1043,27 @@ def recorded_approvals(wd: Workdir) -> list[dict]:
     as approved. A kind whose check errors is skipped. The footer reads
     who/when from here (§4.5).
     """
-    out: list[dict] = []
+    recorded: list[dict] = []
     for kind in KINDS:
         try:
-            v = verify_approval(wd, kind)
+            verdict = verify_approval(workdir, kind)
         except (DdaError, OSError):
             continue
-        if v.get("state") == ApprovalState.RECORDED.value and v.get("recorded"):
-            out.append(v)
-    return out
+        if verdict.get("state") == ApprovalState.RECORDED.value and verdict.get("recorded"):
+            recorded.append(verdict)
+    return recorded
 
 
-def latest_record(wd: Workdir, kind: str, artifact: str) -> dict | None:
+def latest_record(workdir: Workdir, kind: str, artifact: str) -> dict | None:
     """Newest approvals.index.jsonl verdict for this kind+digest, else None."""
     from . import ledger
-    recs = [r for r in chain.read_records(ledger.approvals_index(wd))
-            if r.get("type") == "approval" and r.get("kind") == kind
-            and (r.get("digest") == artifact or r.get("artifact") == artifact)]
-    return recs[-1] if recs else None
+    matching_records = [record for record in chain.read_records(ledger.approvals_index(workdir))
+            if record.get("type") == "approval" and record.get("kind") == kind
+            and (record.get("digest") == artifact or record.get("artifact") == artifact)]
+    return matching_records[-1] if matching_records else None
 
 
-def config_status(wd: Workdir) -> dict:
+def config_status(workdir: Workdir) -> dict:
     """Status of the config approval for the current config hash.
 
     Never raises: unknown states come back as {state: ...} so G4 and the
@@ -1074,26 +1071,26 @@ def config_status(wd: Workdir) -> dict:
     (plus "unknown" when the digest itself is not computable).
     """
     try:
-        ch = lockhash.config_hash(wd)
+        config_hash = lockhash.config_hash(workdir)
     except (DdaError, OSError) as exc:
         return {"state": "unknown", "detail": str(exc)}
     try:
-        cfg = load_config(wd)
+        config = load_config(workdir)
     except DdaError as exc:
-        return {"state": "unknown", "config_hash": ch, "detail": str(exc)}
-    base = {"config_hash": ch, "approvers": cfg.get("approvers") or [],
-            "approver_names": _approver_names(cfg)}
-    verdict = verify_approval(wd, "config", ch)
+        return {"state": "unknown", "config_hash": config_hash, "detail": str(exc)}
+    base = {"config_hash": config_hash, "approvers": config.get("approvers") or [],
+            "approver_names": _approver_names(config)}
+    verdict = verify_approval(workdir, "config", config_hash)
     state = verdict["state"]
     if state in HUMAN_STATES:
         return {**base, "state": state,
                 "detail": f"commit {str(verdict.get('commit') or '')[:12]}; {method_label(verdict)}",
                 "who": verdict.get("who"), "when": verdict.get("when"), "yes": verdict.get("yes"),
-                "record": latest_record(wd, "config", ch)}
+                "record": latest_record(workdir, "config", config_hash)}
     if state == ApprovalState.MISSING.value:
         return {**base, "state": state, "detail": "no config approval for this config hash"}
     return {**base, "state": state, "detail": verdict["reason"],
-            "record": latest_record(wd, "config", ch)}
+            "record": latest_record(workdir, "config", config_hash)}
 
 
 __all__ = ["KINDS", "ApprovalState", "HUMAN_STATES", "is_human", "method_label",

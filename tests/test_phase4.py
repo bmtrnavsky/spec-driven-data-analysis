@@ -532,7 +532,13 @@ class DoctorTests(Base):
         self.assertIn("interpreter", rep["sections"])
         for checks in rep["sections"].values():
             for c in checks:
-                self.assertIn(c["status"], ("pass", "fail", "skip"))
+                # `warn` is a reported gap that does not stop the work: a
+                # baseline wrapper that is detect-only (§10.1b) while the
+                # package itself is installed and the kernel starts. It is
+                # distinct from `fail`, which refuses the kernel.
+                self.assertIn(c["status"], ("pass", "fail", "skip", "warn"))
+        self.assertEqual(rep["ok"], not rep["failures"])
+        self.assertEqual([w for w in rep.get("warnings", []) if w in rep["failures"]], [])
 
     def test_doctor_ignores_git_auto_signing(self):
         # Signing config no longer downgrades anything: an enabled

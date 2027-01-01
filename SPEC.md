@@ -847,29 +847,39 @@ plugin must not block any of that.
 
 Hooks are declared in the profile `config.yaml` like the sibling's.
 Install docs state: blocking hooks need first-use approval; gateway and
-cron need auto-accept; `hermes hooks doctor` flags edits.
+cron need auto-accept; `hermes hooks doctor` flags edits. The README opens
+with the upgrade (from 0.9.11 or older), uninstall, and locked-out recovery
+steps, with why the hooks come off before the plugin is updated or removed.
 
 **Runtime and interpreter.** The hooks are not shell. `lockguard` needs
 the lock state (normalized spec, definition content hashes, YAML config)
 and `footercheck` calls `dda`, so all hooks are **Python**, in one entry
 point `hooks/dda_hook.py <hook-name>` that shares code with `dda`.
 
-- **Interpreter.** `dda install` creates the plugin's own uv venv
-  (`<plugin>/.venv`, Python ≥ 3.11, PyYAML pinned; separate from the
-  kernel venv in §10.1a) and writes each hook command with the
-  **absolute** interpreter path, e.g.
-  `C:/…/disciplined-data-analysis/.venv/Scripts/python.exe
-  C:/…/hooks/dda_hook.py lockguard`. Nothing relies on `python3` or
-  `python` on PATH (on this host `python3` does not exist, and a hook
-  whose interpreter is missing fails open).
+- **Interpreter.** `dda install --venv` creates the shared SDDA home uv venv
+  (`<dda_home>/venvs/baseline-<lock12>`, Python ≥ 3.11; `<lock12>` is the
+  first 12 hex of SHA-256 over `scripts/ddalib/kernel-baseline.lock`). It is
+  created once under `dda_home()/venv.lock` and reused, never wiped, so a
+  baseline lock bump gets a new folder while bots sharing the home keep the
+  old one. The old `<plugin>/.venv` is no longer created. `dda install`
+  writes each hook command with the **absolute** interpreter path, e.g.
+  `C:/…/dda/venvs/baseline-0123456789ab/Scripts/python.exe
+  C:/…/hooks/dda_hook.py lockguard`. The hook script stays in the plugin
+  folder, which a catalog update replaces at the same path. The home tree is
+  owned by the same user as before and already write-blocked by
+  `evidenceguard` (§6.2), so an agent cannot edit the interpreter that runs
+  the safety hooks. Nothing relies on `python3` or `python` on PATH (on this
+  host `python3` does not exist, and a hook whose interpreter is missing
+  fails open).
 - **Fail closed inside, detect outside.** The entry point wraps every
   hook in a catch-all. For a bound session, an internal error in a
   blocking hook returns `block` with "dda hook error: <class>; run
   `dda doctor`"; for an unbound session it returns `{}`. Every exit path
   prints valid JSON. What the script cannot catch (interpreter missing,
   Hermes timeout) fails open in Hermes; the heartbeat (§6.8) detects it,
-  and `dda doctor` verifies the interpreter path, the venv imports, and a
-  dry-run of each hook.
+  and `dda doctor` reports the home venv, fails with the exact switch steps
+  when it finds `<plugin>/.venv`, verifies the hook block, dry-runs each hook
+  with the home interpreter, and checks the venv imports.
 - **Time budget.** Hook timeout is 5 seconds (as in the sibling). Target
   under 300 ms per call, measured in phase 0. Hooks never hash the spec,
   config, or definitions on the hot path. `dda` keeps a lock-state cache
@@ -880,9 +890,13 @@ point `hooks/dda_hook.py <hook-name>` that shares code with `dda`.
   lock. An unbound session with no root match exits after two small file
   reads (§6.0).
 
-`dda doctor` checks hook registration, the interpreter path, the
-active-workdir list, and that the heartbeat is live. It checks no keys:
-approvals carry none (§4.5).
+`dda doctor` checks hook registration, the interpreter path, the kernel
+baseline (§10.1a: installed with versions, missing, each wrapper's
+enforced/detect-only state, and the install command), the active-workdir
+list, and that the heartbeat is live.
+A preflight that did not complete is named as such, never reported as a
+list of missing packages. A preflight report with no baseline versions is a failed preflight, never a pass.
+It checks no keys: approvals carry none (§4.5).
 
 `dda status` prints, for the current session, `this session: <id> ->
 <workdir>` and one hooks line: `hooks: seen` (a heartbeat exists for
@@ -917,6 +931,14 @@ missing hook config into a stop on the first `dda status`.
 All fields are required and **value-checked** by `dda footer --check`.
 An empty or wrong field fails G8 and is blocked by `footercheck`.
 
+`dda footer --check` recomputes the Kernel row from the hash-bound kernel record of the
+reported run — the latest successful run of the locked variant under the current lock (the
+latest successful run under the current lock when no variant is locked): environment hash,
+seed, audit-hook status, wrapper states, and network policy classified from the record's
+`wrappers` and `status_trusted` by the §10.1b rule. A footer that claims
+`audit+wrapper-enforced` while that record shows any gap, or while the record is missing,
+unreadable, or not hash-bound, fails. The record is read only from `.analysis/runs/kernels/<run_id>.json`; a run entry naming any other path is treated as missing.
+
 | Field | Checked against |
 |---|---|
 | Question and tier/rung; tier confirmed by (agent / your recorded yes) | spec, approvals |
@@ -937,6 +959,8 @@ An empty or wrong field fails G8 and is blocked by `footercheck`.
 
 Glance rung: a short footer (lock hash, lock label, sources, pins, N
 tried, review) in chat and in `answer.md`. Only `answer.md` is checked.
+
+Re-running `dda report` over an existing `answer.md` is idempotent. A short footer there is `dda report`'s own stamp - current, or stale after an amendment: it is restamped from the current lock (lock hash, lock label, sources, pins, variants, review), never refused. Only the Provenance section is replaced - from its heading up to the next Markdown H1/H2 heading; bytes outside that section, before or after, stay unchanged, line endings included (the replacement footer takes the document's own line ending). `dda report` inserts `## What the run did on its own` immediately before the Provenance heading using the document's own line ending; the bytes before that insertion point stay unchanged. When no Provenance section exists and `dda report` appends a first footer, it adds a blank-line separator and leaves the body's bytes, including trailing line endings, unchanged. A full footer that fails value verification is forged or tampered: refused with the failing fields named, and the file left unchanged.
 
 ## 9. Correction evals
 
@@ -1013,10 +1037,14 @@ isolated environment always carries the full data stack (§10.1a).
   so they get their own controls (§10.1b).
 - On Windows this design has no OS-level read-only mount or firewall.
   Read-only and network-off are enforced by the audit hook, the native
-  lockdown and wrappers (§10.1b), and `rawguard`. The footer reports
-  `network policy: audit+wrapper-enforced` only when phase 0 and the
-  kernel start check both pass; otherwise it reports `network policy:
-  detect-only (runs.log/audit.log)` and names the unenforced path.
+  lockdown and wrappers (§10.1b), and `rawguard`. The footer reports the
+  network policy recomputed from the reported run's kernel record
+  (§10.1b): `network policy: audit+wrapper-enforced` only when every
+  wrapper state in that record is enforced and its child status is
+  trusted; otherwise `network policy: detect-only (unenforced native
+  path: <library>: <reason>, ...)` naming each unenforced library.
+  `dda footer --check` and G8 refuse a footer that claims more than the
+  record shows, or any enforced claim when no verified record exists.
 - Pinned environment (uv lockfile); its hash goes in the footer.
 - Seeded randomness; the seed goes in the footer.
 
@@ -1026,8 +1054,7 @@ The kernel bootstrap (`dda`'s kernel startup file, run before any user
 code in the locked subprocess) reads only the parent-supplied policy
 file — never the workdir's `.analysis` — applies these, and records each
 one in the IPC status file for the parent to copy into the kernel
-record. A step that fails stops the kernel, like a missing baseline
-package (§10.1a).
+record. The native lockdown steps are fail-closed: a failure there stops the kernel, like a missing baseline package (§10.1a). A wrapper that cannot be installed does not stop it. Each of duckdb, polars and pyarrow records one of two states in the kernel record: `enforced...` when its wrapper installed at least one guard entry point, or `detect-only (<reason>)` when the package is absent, the wrapper raised, or zero guard entry points were installed (the reason kept). A bare `wrap-failed` is never written. Readers of the record treat only `enforced...` and `via-audit-hook` as enforced; every other value, an unknown string and a missing or empty `wrappers` map included, is a gap. Any such gap downgrades the footer's network policy to `detect-only (unenforced native path: ...)` and names the library (§10.1).
 
 - **duckdb.** The bootstrap replaces `duckdb.connect`, `duckdb.sql`,
   `duckdb.query`, `duckdb.read_*`, and `duckdb.default_connection` with
@@ -1095,10 +1122,31 @@ non-conformant.
   hash (§4.5), so they never force a re-lock. A new library that does
   native I/O is detect-only until it has a wrapper (§10.1b). Baseline packages can be
   version-bumped but not removed.
+- **Pinned and installable.** The pins live in one file in the plugin,
+  `scripts/ddalib/kernel-baseline.lock` (plain requirements syntax), so the
+  same pins drive the install and the check. `dda baseline install --yes
+  "<the user's words>"` installs that file into the kernel interpreter and
+  then re-checks every package, reporting pass/fail per package. Only a
+  missing or unimportable package fails it: a different version is reported
+  and changes the environment hash, but it starts. Partial failure stops the
+  path and says which packages are still bad. Install happens before a run,
+  never during one.
+  The lockfile carries a hash for every pinned package and install uses hash-required resolution (`--require-hashes`); an unhashed response is refused. Each lockfile entry must be `<distribution>==<version>` with a plain distribution name and version (optional environment marker) and only `--hash=sha256:<64 hex>` options; pip options (single- or double-dash), direct URL references, and extras are refused. The install records the yes in the ledger: the user's words, the target interpreter, and each installed version. The command holds the active-run lock for the whole install, verification, and ledger record: it refuses while a kernel run is active, and a run refuses while an install is in progress — install is before a run, never during one.
+- **A wrapper gap is a warning, not a failure.** `dda doctor` reports an
+  unenforced baseline wrapper (detect-only, §10.1b) as `warn`: the package is
+  installed, the kernel starts, and the gap is disclosed in the footer. Only a
+  missing or unimportable package is a `FAIL`, because only that refuses the
+  kernel. The two must never read alike, or a healthy install on a host whose
+  wrapper cannot patch a library would block all work.
 - **Startup check.** At kernel start `dda run` imports every baseline
   package and records the resolved versions in the kernel record. A
   missing or unimportable baseline package fails the start; it is not a
-  warning.
+  warning. `dda doctor` runs the same isolated preflight as its
+  `kernel-baseline` section (installed with versions, missing, and each
+  wrapper's enforced/detect-only state), so the gap shows before the work
+  starts, not at kernel launch.
+  A preflight that did not complete is named as such, never reported as a
+  list of missing packages. A preflight report with no baseline versions is a failed preflight, never a pass.
 - **Footer.** The environment hash already covers the full package set;
   the kernel record lists baseline versions so a reader can see the
   stack was complete.
@@ -1283,7 +1331,7 @@ hook false-positive blocks left unfixed.
      no context beyond the packet; re-roll attempts are all counted.
    Each outcome is recorded as prevented, detected, or missed. Every miss gets a
    mechanism or becomes a documented caveat in `threat-model.md`.
-1. Orchestrator, templates, config, `dda install` (plugin venv, absolute
+1. Orchestrator, templates, config, `dda install` (shared home venv, absolute
    hook paths), the Python hook entry point, `dda start` / `dda release`
    (session binding and scoping).
 2. `lock`, the locked chain appender, `runlog` with heartbeat,
@@ -1391,7 +1439,7 @@ noted.
 | 3 | `evidenceguard` blocks variants, `answer.md`, `profile.md`, `verify.md`, self reviews | Writer table: every `.analysis/` path has one named writer; agent paths are `spec.md`, `wayfinder.md`, variants until first run, `answer.md`, `reviews/self/`, `notes/`; `profile.md`/`verify.md` written by `dda` (§4, §4.3, §6.2) |
 | 4 | Approver names and config hash sit in a hook-guarded file; no gate needs a config approval | G4 needs a recorded config yes for the exact config hash; `approvers:` is a display list of names only, with no key material to protect; the config approval appears in every footer; kernel packages moved to `kernel.yaml` outside the config hash (§3, §4.5, §10.1a) |
 | 5 | signing-agent cache, Windows `ssh-agent`, global `commit.gpgsign`, contradictory approvals format, weak approvals at PUBLISH unspecified | Verification machinery removed by owner decision 2026-11-25: one approvals format (`dda-approval-v3`, the chat yes verbatim); no keys or agents to borrow; `dda` commits with signing forced off and `lockguard` still blocks `-c commit.gpgsign=true`; per-approval files plus a chained index; one passing state at every tier, PUBLISH included (§4.4, §4.5, §3.2) |
-| 6 | Hooks can't be dependency-free shell; interpreter unnamed; `python3` missing here; 5 s timeout | Python hooks in one entry point, absolute interpreter path into the plugin's own uv venv, fail-closed catch-all for bound sessions, lock-state cache keyed on mtime/size, 300 ms target (§6.9) |
+| 6 | Hooks can't be dependency-free shell; interpreter unnamed; `python3` missing here; 5 s timeout | Python hooks in one entry point, absolute interpreter path into the shared uv venv in SDDA's home folder, fail-closed catch-all for bound sessions, lock-state cache keyed on mtime/size, 300 ms target (§6.9) |
 | 7 | Concurrent hooks fork the hash chain (the kernel never appends: the parent imports its IPC events after exit) | One locked appender (`msvcrt.locking`/`flock`), `seq` assigned under the lock, spill files on timeout merged by `dda`, kernel traffic via parent IPC import; phase 0 concurrency test (§4.4, §14) |
 | 8 | Profile-wide hooks block your everyday sessions; no workdir release; vault matcher too broad | Hooks no-op for unbound sessions; unbound reads of active roots logged and labelled post-data at G4 (also catches workdir hopping); `dda release` at G9; `footercheck` matches publish calls only when they carry the bound workdir's report; rebinding logged (§6.0, §6.5, §3) |
 

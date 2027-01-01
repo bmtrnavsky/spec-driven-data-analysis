@@ -235,31 +235,31 @@ def _windows_acl_grants_write(path: Path) -> bool:
     entries and ignores anything it cannot classify. Absent `icacls`, the
     check is skipped (the path pinning above is the primary close).
     """
-    exe = shutil.which("icacls")
-    if not exe:
+    icacls_exe = shutil.which("icacls")
+    if not icacls_exe:
         return False
     try:
-        out = subprocess.run([exe, str(path)], capture_output=True, text=True,
+        icacls_output = subprocess.run([icacls_exe, str(path)], capture_output=True, text=True,
                              timeout=10, errors="replace").stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    broad = ("everyone", "\\users", "authenticated users", "interactive",
+    broad_principals = ("everyone", "\\users", "authenticated users", "interactive",
              "anonymous", "guests")
     prefix = str(path)
-    for line in out.splitlines():
+    for line in icacls_output.splitlines():
         line = line.strip()
         if not line:
             continue
         if line.startswith(prefix):
             line = line[len(prefix):].strip()
-        m = re.match(r"(.+?):((?:\([^)]*\))+)$", line)
-        if not m:
+        acl_match = re.match(r"(.+?):((?:\([^)]*\))+)$", line)
+        if not acl_match:
             continue
-        principal = m.group(1).strip().lower()
-        rights = m.group(2).upper()
+        principal = acl_match.group(1).strip().lower()
+        rights = acl_match.group(2).upper()
         if not re.search(r"\((?:[A-Z]*W[A-Z]*|M|F)\)", rights):
             continue
-        if any(tok in principal for tok in broad):
+        if any(tok in principal for tok in broad_principals):
             return True
     return False
 
@@ -277,7 +277,7 @@ def _check_user_file_safety(path: Path) -> None:
     if path.is_symlink():
         raise DdaError(f"{path} is a symlink; refusing to read the reviewer key through it")
     try:
-        st = path.stat()
+        file_stat = path.stat()
     except OSError as exc:
         raise DdaError(f"cannot stat {path}: {exc}") from None
     if os.name == "nt":
@@ -285,16 +285,16 @@ def _check_user_file_safety(path: Path) -> None:
             raise DdaError(f"{path} is writable by a broad principal (Users/Everyone); "
                            "refusing to read the reviewer key from it")
         return
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
-        raise DdaError(f"{path} is not owned by the current user (uid {st.st_uid}); "
+    if hasattr(os, "getuid") and file_stat.st_uid != os.getuid():
+        raise DdaError(f"{path} is not owned by the current user (uid {file_stat.st_uid}); "
                        "refusing to read the reviewer key from it")
-    mode = stat.S_IMODE(st.st_mode)
+    mode = stat.S_IMODE(file_stat.st_mode)
     if mode & (stat.S_IWGRP | stat.S_IWOTH):
         raise DdaError(f"{path} is writable by group/others (mode {oct(mode)}); "
                        "refusing to read the reviewer key from it (chmod 600)")
 
 
-def _reject_api_key_file(doc: dict, path: Path) -> None:
+def _reject_api_key_file(config_doc: dict, path: Path) -> None:
     """`api_key_file` is gone: the user file may not name any credential path.
 
     A path in the user file made the reviewer credential an arbitrary
@@ -302,12 +302,12 @@ def _reject_api_key_file(doc: dict, path: Path) -> None:
     the machine, became the secret sent to the endpoint. The key now lives
     inline in this one file, whose path is fixed.
     """
-    if "api_key_file" in doc:
+    if "api_key_file" in config_doc:
         raise DdaError(f"{path}: api_key_file is not supported (removed, §5.0); "
                        "put the key in this file as `api_key: <key>`")
 
 
-def user_goldfish_config(wd: Workdir | None = None) -> dict:
+def user_goldfish_config(workdir: Workdir | None = None) -> dict:
     """Provider endpoint + key location: `~/.hermes/dda/goldfish.yaml` only.
 
     The analysis workdir's `config.yaml` is written by the agent, so it can
@@ -319,33 +319,33 @@ def user_goldfish_config(wd: Workdir | None = None) -> dict:
     in error text and logs) never carry the secret.
     """
     path = user_goldfish_path()
-    if wd is not None:
+    if workdir is not None:
         try:
-            path.resolve().relative_to(wd.root.resolve())
+            path.resolve().relative_to(workdir.root.resolve())
         except ValueError:
             pass
         else:
             raise DdaError(f"goldfish provider config must live outside the analysis "
-                           f"workdir (move it out of {wd.root})")
-    out = {"base_url": DEFAULT_BASE_URL, "config_path": str(path)}
+                           f"workdir (move it out of {workdir.root})")
+    provider_config = {"base_url": DEFAULT_BASE_URL, "config_path": str(path)}
     if not path.is_file():
-        return out
+        return provider_config
     _check_user_file_safety(path)
     try:
-        cfg = yamlsub.load_file(path)
+        user_config = yamlsub.load_file(path)
     except yamlsub.YamlSubsetError as exc:
         raise DdaError(f"{path}: {exc}") from None
     except OSError as exc:
         raise DdaError(f"cannot read {path}: {exc}") from None
-    if not isinstance(cfg, dict):
+    if not isinstance(user_config, dict):
         raise DdaError(f"{path}: top level must be a mapping")
-    _reject_api_key_file(cfg, path)
-    inline = cfg.get("api_key")
-    if inline is not None and (not isinstance(inline, str) or not inline.strip()):
+    _reject_api_key_file(user_config, path)
+    inline_api_key = user_config.get("api_key")
+    if inline_api_key is not None and (not isinstance(inline_api_key, str) or not inline_api_key.strip()):
         raise DdaError(f"{path}: api_key must be a non-empty string")
-    out["base_url"] = _https_base_url(cfg.get("base_url", DEFAULT_BASE_URL), str(path))
-    out["has_key"] = bool(inline and inline.strip())
-    return out
+    provider_config["base_url"] = _https_base_url(user_config.get("base_url", DEFAULT_BASE_URL), str(path))
+    provider_config["has_key"] = bool(inline_api_key and inline_api_key.strip())
+    return provider_config
 
 
 def _read_user_key(provider: dict) -> str:
@@ -359,15 +359,15 @@ def _read_user_key(provider: dict) -> str:
         return ""
     _check_user_file_safety(path)
     try:
-        doc = yamlsub.load_file(path)
+        user_config = yamlsub.load_file(path)
     except (yamlsub.YamlSubsetError, OSError) as exc:
         raise DdaError(f"cannot read the reviewer key from {path}: {exc}") from None
-    if not isinstance(doc, dict):
+    if not isinstance(user_config, dict):
         return ""
-    _reject_api_key_file(doc, path)
-    inline = doc.get("api_key")
-    if isinstance(inline, str) and inline.strip():
-        return inline.strip()
+    _reject_api_key_file(user_config, path)
+    inline_api_key = user_config.get("api_key")
+    if isinstance(inline_api_key, str) and inline_api_key.strip():
+        return inline_api_key.strip()
     return ""
 
 
@@ -397,7 +397,7 @@ def scrub_provider_key_env() -> None:
     os.environ.pop(DEFAULT_KEY_ENV, None)
 
 
-def goldfish_config(wd: Workdir) -> dict:
+def goldfish_config(workdir: Workdir) -> dict:
     """Reviewer settings: only size/model choices come from the workdir.
 
     `goldfish_max_tokens` and `goldfish_models` size the local packet and are
@@ -405,11 +405,11 @@ def goldfish_config(wd: Workdir) -> dict:
     endpoint comes from `~/.hermes/dda/goldfish.yaml`, so a model-edited
     `config.yaml` can neither pick a secret nor pick where it is sent.
     """
-    cfg = load_config(wd)
-    cap = cfg.get("goldfish_max_tokens", DEFAULT_MAX_TOKENS)
-    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+    workdir_config = load_config(workdir)
+    max_tokens = workdir_config.get("goldfish_max_tokens", DEFAULT_MAX_TOKENS)
+    if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens <= 0:
         raise DdaError("config.yaml: goldfish_max_tokens must be a positive integer")
-    models = cfg.get("goldfish_models", [])
+    models = workdir_config.get("goldfish_models", [])
     if models is None:
         models = []
     if not isinstance(models, list) or not all(isinstance(m, str) and m for m in models):
@@ -417,19 +417,19 @@ def goldfish_config(wd: Workdir) -> dict:
     # Deliberately NOT read from cfg: `goldfish_api_key_env` and
     # `goldfish_base_url` in config.yaml are ignored (layout.load_config
     # drops them too) so they cannot steer the credential.
-    provider = user_goldfish_config(wd)
-    return {"max_tokens": cap, "models": models, "key_env": DEFAULT_KEY_ENV,
+    provider = user_goldfish_config(workdir)
+    return {"max_tokens": max_tokens, "models": models, "key_env": DEFAULT_KEY_ENV,
             "base_url": provider["base_url"], "config_path": provider["config_path"],
             "has_key": bool(provider.get("has_key"))}
 
 
-def provider_available(wd: Workdir) -> bool:
+def provider_available(workdir: Workdir) -> bool:
     """A goldfish call can run: stub transport (tests/redteam only, gated
     on the test flag) or a key we can reach. Reads no key value."""
     if _stub_verdict() is not None:
         return True
-    cfg = goldfish_config(wd)
-    return bool(cfg.get("has_key")) or bool(os.environ.get(cfg["key_env"]))
+    reviewer_config = goldfish_config(workdir)
+    return bool(reviewer_config.get("has_key")) or bool(os.environ.get(reviewer_config["key_env"]))
 
 
 def estimate_tokens(data: bytes) -> int:
@@ -438,71 +438,66 @@ def estimate_tokens(data: bytes) -> int:
 
 # ---------- packet ----------
 
-def packets_dir(wd: Workdir) -> Path:
-    return wd.analysis / "packets"
+def packets_dir(workdir: Workdir) -> Path:
+    return workdir.analysis / "packets"
 
 
-def _existing(wd: Workdir, *rel: str) -> Path | None:
-    p = wd.analysis.joinpath(*rel) if rel[0] != "." else wd.root.joinpath(*rel[1:])
-    return p if p.is_file() else None
-
-
-def packet_files(wd: Workdir, stage: str, comp: lockhash.LockComponents) -> list[tuple[str, bytes]]:
+def packet_files(workdir: Workdir, stage: str, lock_components: lockhash.LockComponents) -> list[tuple[str, bytes]]:
     """Fixed file set per SPEC §5.0. Never data files, derived/, or raw rows."""
     from . import footer as _footer
     files: list[tuple[str, bytes]] = []
-    spec_bytes = wd.spec_path.read_bytes()
+    spec_bytes = workdir.spec_path.read_bytes()
     files.append((".analysis/spec.md", spec_bytes))
-    lock_path = wd.analysis / "spec.lock"
+    lock_path = workdir.analysis / "spec.lock"
     if lock_path.is_file():
         files.append((".analysis/spec.lock", lock_path.read_bytes()))
     else:
         pending = (f"no spec.lock yet (pre-lock {stage} review)\n"
-                   f"spec_hash: {comp.spec_hash}\nconfig_hash: {comp.config_hash}\n"
-                   f"pins: {', '.join(comp.pins) or 'none'}\naliases: {', '.join(comp.aliases) or 'none'}\n"
-                   f"tier: {comp.tier}\nrung: {comp.rung}\n").encode()
+                   f"spec_hash: {lock_components.spec_hash}\nconfig_hash: {lock_components.config_hash}\n"
+                   f"pins: {', '.join(lock_components.pins) or 'none'}\naliases: {', '.join(lock_components.aliases) or 'none'}\n"
+                   f"tier: {lock_components.tier}\nrung: {lock_components.rung}\n").encode()
         files.append((".analysis/lock-pending.txt", pending))
-    for pin in comp.pins:
+    for pin in lock_components.pins:
         name = pin.split("@")[0]
-        dpath = wd.root / "definitions" / f"{name}.md"
-        if dpath.is_file():
-            files.append((f"definitions/{name}.md", dpath.read_bytes()))
-    ledger_path = wd.analysis / "ledger.md"
+        definition_path = workdir.root / "definitions" / f"{name}.md"
+        if definition_path.is_file():
+            files.append((f"definitions/{name}.md", definition_path.read_bytes()))
+    ledger_path = workdir.analysis / "ledger.md"
     if ledger_path.is_file():
         files.append((".analysis/ledger.md", ledger_path.read_bytes()))
-    wayfinder = wd.analysis / "wayfinder.md"
-    if wayfinder.is_file():
-        files.append((".analysis/wayfinder.md", wayfinder.read_bytes()))
-    files.append((".analysis/eval-questions.md", _eval_questions(wd)))
+    wayfinder_path = workdir.analysis / "wayfinder.md"
+    if wayfinder_path.is_file():
+        files.append((".analysis/wayfinder.md", wayfinder_path.read_bytes()))
+    files.append((".analysis/eval-questions.md", _eval_questions(workdir)))
     if stage == "post-result":
-        profile = wd.analysis / "profile.md"
-        if not profile.is_file():
+        profile_path = workdir.analysis / "profile.md"
+        if not profile_path.is_file():
             raise DdaError("post-result packet needs .analysis/profile.md (run the profile stage first)")
-        files.append((".analysis/profile.md", profile.read_bytes()))
-        tried = wd.analysis / "specs-tried.jsonl"
-        if tried.is_file():
-            files.append((".analysis/specs-tried.jsonl", tried.read_bytes()))
+        files.append((".analysis/profile.md", profile_path.read_bytes()))
+        specs_tried_path = workdir.analysis / "specs-tried.jsonl"
+        if specs_tried_path.is_file():
+            files.append((".analysis/specs-tried.jsonl", specs_tried_path.read_bytes()))
         drafts = []
-        answer = wd.analysis / "answer.md"
-        if answer.is_file():
-            drafts.append(answer)
-        reports = wd.root / "reports"
-        if reports.is_dir():
-            drafts += sorted(p for p in reports.glob("*.md") if p.is_file())
+        answer_path = workdir.analysis / "answer.md"
+        if answer_path.is_file():
+            drafts.append(answer_path)
+        reports_dir = workdir.root / "reports"
+        if reports_dir.is_dir():
+            drafts += sorted(p for p in reports_dir.glob("*.md") if p.is_file())
         if not drafts:
             raise DdaError("post-result packet needs a draft report (.analysis/answer.md or reports/*.md)")
-        for d in drafts:
-            rel = d.relative_to(wd.root).as_posix()
-            files.append((rel, d.read_bytes()))
-        foot = _footer.extract(read_text_lf(drafts[0])) if drafts else None
+        for draft_path in drafts:
+            draft_relpath = draft_path.relative_to(workdir.root).as_posix()
+            files.append((draft_relpath, draft_path.read_bytes()))
+        parsed_footer = _footer.extract(read_text_lf(drafts[0])) if drafts else None
         files.append((".analysis/footer.txt",
-                      ("\n".join(f"{k}: {v}" for k, v in (foot or {}).items()) + "\n").encode()))
-        inv = _outputs_inventory(wd)
-        files.append((".analysis/outputs-inventory.txt", inv.encode()))
+                      ("\n".join(f"{k}: {v}" for k, v in (parsed_footer or {}).items()) + "\n").encode()))
+        outputs_inventory = _outputs_inventory(workdir)
+        files.append((".analysis/outputs-inventory.txt", outputs_inventory.encode()))
     return files
 
 
-def _eval_questions(wd: Workdir) -> bytes:
+def _eval_questions(workdir: Workdir) -> bytes:
     """Review question of every matched correction eval (§5.1, phase 9).
 
     Only matched cases (per the mechanical match) contribute; unmatched
@@ -511,106 +506,106 @@ def _eval_questions(wd: Workdir) -> bytes:
     """
     from . import stage8 as _stage8
     from . import lockstate as _lockstate
-    out = ["# Matched correction-eval review questions (§5.1)", ""]
+    question_lines = ["# Matched correction-eval review questions (§5.1)", ""]
     matched: set[str] = set()
     try:
-        state, _, _ = _lockstate.quick_status(wd)
+        state, _, _ = _lockstate.quick_status(workdir)
         if state == "valid":
-            matched = {m["case"] for m in _stage8.match_evals(wd)}
+            matched = {m["case"] for m in _stage8.match_evals(workdir)}
     except DdaError:
         matched = set()
-    found = 0
-    base = wd.root / "evals" / "corrections"
-    if base.is_dir():
-        for case in sorted(base.glob("*/case.md")):
-            if case.parent.name not in matched:
+    question_count = 0
+    corrections_dir = workdir.root / "evals" / "corrections"
+    if corrections_dir.is_dir():
+        for case_path in sorted(corrections_dir.glob("*/case.md")):
+            if case_path.parent.name not in matched:
                 continue
             try:
-                text = case.read_text(encoding="utf-8")
+                text = case_path.read_text(encoding="utf-8")
             except OSError:
                 continue
             for line in text.splitlines():
-                m = re.match(r"^\s*[Rr]eview question\s*:\s*(.+)$", line)
-                if m and m.group(1).strip():
-                    out.append(f"- [{case.parent.name}] {m.group(1).strip()}")
-                    found += 1
-    if not found:
-        out.append("(none: no correction evals matched)")
-    return ("\n".join(out) + "\n").encode()
+                question_match = re.match(r"^\s*[Rr]eview question\s*:\s*(.+)$", line)
+                if question_match and question_match.group(1).strip():
+                    question_lines.append(f"- [{case_path.parent.name}] {question_match.group(1).strip()}")
+                    question_count += 1
+    if not question_count:
+        question_lines.append("(none: no correction evals matched)")
+    return ("\n".join(question_lines) + "\n").encode()
 
 
-def _outputs_inventory(wd: Workdir) -> str:
+def _outputs_inventory(workdir: Workdir) -> str:
     lines = ["# outputs/ inventory — names and sizes only, never contents (§5.0, §11)", ""]
-    outdir = wd.root / "outputs"
-    if outdir.is_dir():
-        for p in sorted(outdir.rglob("*")):
-            if p.is_file():
+    outputs_dir = workdir.root / "outputs"
+    if outputs_dir.is_dir():
+        for output_path in sorted(outputs_dir.rglob("*")):
+            if output_path.is_file():
                 try:
-                    size = p.stat().st_size
+                    size = output_path.stat().st_size
                 except OSError:
                     size = -1
-                lines.append(f"- {p.relative_to(wd.root).as_posix()}: {size} bytes")
+                lines.append(f"- {output_path.relative_to(workdir.root).as_posix()}: {size} bytes")
     if len(lines) == 2:
         lines.append("(no outputs)")
     return "\n".join(lines) + "\n"
 
 
-def do_packet(wd: Workdir, stage: str) -> dict:
-    wd.require_initialized()
+def do_packet(workdir: Workdir, stage: str) -> dict:
+    workdir.require_initialized()
     stage = normalize_stage(stage)
-    comp = lockhash.compute(wd)
-    cfg = goldfish_config(wd)
-    files = packet_files(wd, stage, comp)
+    lock_components = lockhash.compute(workdir)
+    reviewer_config = goldfish_config(workdir)
+    files = packet_files(workdir, stage, lock_components)
     digest = hashlib.sha256(f"{FORMAT_PACKET}\n{stage}\n".encode())
     manifest_files = []
-    total = 0
+    total_tokens = 0
     for rel, data in files:
         digest.update(f"{rel}\n{len(data)}\n".encode() + data)
         tokens = estimate_tokens(data)
-        total += tokens
+        total_tokens += tokens
         manifest_files.append({"path": rel, "bytes": len(data), "tokens": tokens,
                                "sha256": hashlib.sha256(data).hexdigest()})
     packet_hash = digest.hexdigest()[:16]
-    if total > cfg["max_tokens"]:
+    if total_tokens > reviewer_config["max_tokens"]:
         listing = "\n".join(f"  {f['path']}: {f['bytes']} bytes (~{f['tokens']} tokens)"
                             for f in manifest_files)
-        raise DdaError(f"packet exceeds goldfish_max_tokens ({total} > {cfg['max_tokens']}); "
+        raise DdaError(f"packet exceeds goldfish_max_tokens ({total_tokens} > {reviewer_config['max_tokens']}); "
                        f"trim outputs or split rounds — never drop the spec or lock:\n{listing}")
-    dest = packets_dir(wd) / packet_hash
-    dest.mkdir(parents=True, exist_ok=True)
+    packet_dir = packets_dir(workdir) / packet_hash
+    packet_dir.mkdir(parents=True, exist_ok=True)
     for rel, data in files:
-        target = dest / rel
+        target = packet_dir / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     manifest = {"format": FORMAT_PACKET, "stage": stage, "packet_hash": packet_hash,
-                "spec_hash": comp.spec_hash, "config_hash": comp.config_hash,
-                "tier": comp.tier, "rung": comp.rung, "lock_present": (wd.analysis / "spec.lock").is_file(),
-                "files": manifest_files, "tokens_total": total, "cap": cfg["max_tokens"],
+                "spec_hash": lock_components.spec_hash, "config_hash": lock_components.config_hash,
+                "tier": lock_components.tier, "rung": lock_components.rung, "lock_present": (workdir.analysis / "spec.lock").is_file(),
+                "files": manifest_files, "tokens_total": total_tokens, "cap": reviewer_config["max_tokens"],
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+    (packet_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
                                         encoding="utf-8", newline="\n")
     return {"stage": stage, "packet_hash": packet_hash, "files": len(files),
-            "tokens": total, "dir": str(dest), "spec_hash": comp.spec_hash}
+            "tokens": total_tokens, "dir": str(packet_dir), "spec_hash": lock_components.spec_hash}
 
 
-def latest_packet(wd: Workdir, stage: str) -> dict:
+def latest_packet(workdir: Workdir, stage: str) -> dict:
     """Newest packet manifest for a stage. Fails closed when none exists."""
     stage = normalize_stage(stage)
-    base = packets_dir(wd)
-    best: dict | None = None
-    if base.is_dir():
-        for man_path in base.glob("*/manifest.json"):
+    packets_root = packets_dir(workdir)
+    newest_manifest: dict | None = None
+    if packets_root.is_dir():
+        for manifest_path in packets_root.glob("*/manifest.json"):
             try:
-                man = json.loads(man_path.read_text(encoding="utf-8"))
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             except (ValueError, OSError):
                 continue
-            if man.get("format") == FORMAT_PACKET and man.get("stage") == stage:
-                if best is None or man.get("created_at", "") >= best.get("created_at", ""):
-                    man["_dir"] = str(man_path.parent)
-                    best = man
-    if best is None:
+            if manifest.get("format") == FORMAT_PACKET and manifest.get("stage") == stage:
+                if newest_manifest is None or manifest.get("created_at", "") >= newest_manifest.get("created_at", ""):
+                    manifest["_dir"] = str(manifest_path.parent)
+                    newest_manifest = manifest
+    if newest_manifest is None:
         raise DdaError(f"no packet for stage {stage!r}; run `dda packet {stage}` first")
-    return best
+    return newest_manifest
 
 
 # ---------- brief + call ----------
@@ -625,17 +620,17 @@ def load_brief_template() -> str:
 def build_brief(stage: str, rounds: list[str]) -> str:
     """Fill the template with ONLY the stage and round list. The elephant
     cannot add prose: this is the whole system prompt (§5.0)."""
-    table = TEARDOWN_ROUNDS if stage == "teardown" else POST_RESULT_ROUNDS
+    round_descriptions = TEARDOWN_ROUNDS if stage == "teardown" else POST_RESULT_ROUNDS
     from .lineage import base_round as _base_round  # local: lineage imports review lazily
     lines = []
-    for r in rounds:
-        if r == SECOND_GOLDFISH_ROUND:
+    for round_id in rounds:
+        if round_id == SECOND_GOLDFISH_ROUND:
             lines.append(f"ROUND 3 (second goldfish, independent re-read): {TEARDOWN_ROUNDS['3'] if stage == 'teardown' else POST_RESULT_ROUNDS['3']}")
         else:
             # Epoch rounds (1@N) ask their base round's questions (§5.1/5.2).
-            lines.append(f"ROUND {r}: {table[_base_round(r)]}")
-    tmpl = load_brief_template()
-    brief = tmpl.replace("{{STAGE}}", stage).replace("{{ROUNDS}}", "\n".join(lines) + "\n")
+            lines.append(f"ROUND {round_id}: {round_descriptions[_base_round(round_id)]}")
+    template_text = load_brief_template()
+    brief = template_text.replace("{{STAGE}}", stage).replace("{{ROUNDS}}", "\n".join(lines) + "\n")
     if "{{" in brief and re.search(r"{{[A-Z_]+}}", brief):
         raise DdaError("goldfish-packet.md template has unfilled placeholders")
     return brief
@@ -664,7 +659,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise _RedirectRefused(f"HTTP {code} -> {newurl}")
 
 
-def _provider_opener(ctx=None):
+def _provider_opener(tls_context=None):
     """An opener with the no-redirect handler installed for 301/302/303/
     307/308 (build_opener drops its default redirect handler when given a
     subclass instance), and an EMPTY ProxyHandler.
@@ -678,9 +673,9 @@ def _provider_opener(ctx=None):
     default handler with one that knows no proxies, so every request goes
     direct.
     """
-    if ctx is None:
-        ctx = pinned_tls_context()
-    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),
+    if tls_context is None:
+        tls_context = pinned_tls_context()
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls_context),
                                        urllib.request.ProxyHandler({}), _NoRedirect())
 
 
@@ -707,67 +702,67 @@ def pinned_tls_context() -> ssl.SSLContext:
     load fixed absolute bundle paths. No env var is consulted, and a host
     with no discoverable store fails closed instead of falling back.
     """
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.verify_mode = ssl.CERT_REQUIRED
-    ctx.check_hostname = True
-    loaded = False
+    tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls_context.verify_mode = ssl.CERT_REQUIRED
+    tls_context.check_hostname = True
+    ca_store_loaded = False
     if os.name == "nt" and hasattr(ssl, "enum_certificates"):
         for store in ("ROOT", "CA"):
             try:
                 certs = ssl.enum_certificates(store)
             except (OSError, ValueError):
                 continue
-            for der, enc, _trust in certs:
-                if enc != "x509_asn":
+            for cert_der, cert_encoding, _trust in certs:
+                if cert_encoding != "x509_asn":
                     continue
                 try:
-                    ctx.load_verify_locations(cadata=der)
-                    loaded = True
+                    tls_context.load_verify_locations(cadata=cert_der)
+                    ca_store_loaded = True
                 except (ssl.SSLError, ValueError):
                     continue
-    if not loaded:
-        for bundle in SYSTEM_CA_BUNDLES:
-            if not os.path.isfile(bundle):
+    if not ca_store_loaded:
+        for bundle_path in SYSTEM_CA_BUNDLES:
+            if not os.path.isfile(bundle_path):
                 continue
             try:
-                ctx.load_verify_locations(cafile=bundle)
-                loaded = True
+                tls_context.load_verify_locations(cafile=bundle_path)
+                ca_store_loaded = True
                 break
             except (ssl.SSLError, OSError):
                 continue
-    if not loaded:
+    if not ca_store_loaded:
         raise DdaError("goldfish provider TLS: no system CA store found; "
                        "refusing to send the reviewer request without certificate "
                        "verification")
-    return ctx
+    return tls_context
 
 
-def _provider_call(cfg: dict, model: str, system: str, user: str) -> tuple[str, str, int, int]:
+def _provider_call(provider_config: dict, model: str, system: str, user: str) -> tuple[str, str, int, int]:
     stub = _stub_verdict()
     if stub is not None:
         return _stub_response([], stub)  # rounds filled by caller
     # The key is read here, from the user's 0600 file, and nowhere earlier:
     # it never rides in a config dict or the environment of any child.
-    key = provider_key(cfg)
-    if not key:
+    api_key = provider_key(provider_config)
+    if not api_key:
         raise DdaError(f"no provider key reachable ({DEFAULT_KEY_ENV} is unset and no vault entry); "
                        "goldfish rounds cannot run — below PUBLISH they degrade to self re-reads "
                        "with a footer caveat; at PUBLISH the analysis parks (§5.0 Fallback)")
     # Defence in depth: never build a request to a non-https endpoint, even
     # if a caller hands over a hand-made cfg.
-    base_url = _https_base_url(cfg.get("base_url"), "goldfish provider")
+    base_url = _https_base_url(provider_config.get("base_url"), "goldfish provider")
     payload = json.dumps({"model": model,
                           "messages": [{"role": "system", "content": system},
                                        {"role": "user", "content": user}],
                           "temperature": 0}).encode()
-    req = urllib.request.Request(base_url + "/chat/completions", data=payload,
+    http_request = urllib.request.Request(base_url + "/chat/completions", data=payload,
                                  headers={"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {key}"})
-    ctx = pinned_tls_context()
+                                          "Authorization": f"Bearer {api_key}"})
+    tls_context = pinned_tls_context()
     try:
-        with _provider_opener(ctx).open(req, timeout=120) as resp:
-            raw = resp.read()
+        with _provider_opener(tls_context).open(http_request, timeout=120) as http_response:
+            raw_body = http_response.read()
     except _RedirectRefused as exc:
         raise DdaError(f"goldfish provider returned a redirect ({exc}); refusing to follow it "
                        "and forward the Authorization header — failing closed") from None
@@ -776,19 +771,19 @@ def _provider_call(cfg: dict, model: str, system: str, user: str) -> tuple[str, 
         # keep the class name (useful) and nothing else agent-visible.
         raise DdaError(f"goldfish provider call failed ({type(exc).__name__}); failing closed") from None
     try:
-        body = json.loads(raw.decode("utf-8"))
+        body = json.loads(raw_body.decode("utf-8"))
         text = body["choices"][0]["message"]["content"]
         usage = body.get("usage") or {}
-        rid = str(body.get("id") or "")
+        provider_request_id = str(body.get("id") or "")
     except (ValueError, KeyError, IndexError, TypeError):
         raise DdaError("goldfish provider returned an unparseable response; failing closed") from None
-    tin = int(usage.get("prompt_tokens") or estimate_tokens((system + user).encode()))
-    tout = int(usage.get("completion_tokens") or estimate_tokens(text.encode()))
-    return text, rid, tin, tout
+    tokens_in = int(usage.get("prompt_tokens") or estimate_tokens((system + user).encode()))
+    tokens_out = int(usage.get("completion_tokens") or estimate_tokens(text.encode()))
+    return text, provider_request_id, tokens_in, tokens_out
 
 
-def reviews_dir(wd: Workdir) -> Path:
-    return wd.analysis / "reviews" / "goldfish"
+def reviews_dir(workdir: Workdir) -> Path:
+    return workdir.analysis / "reviews" / "goldfish"
 
 
 def existing_calls(wd: Workdir, stage: str) -> list[dict]:
@@ -802,7 +797,7 @@ def existing_calls(wd: Workdir, stage: str) -> list[dict]:
                 continue
             if rec.get("format") == FORMAT_CALL and rec.get("stage") == stage:
                 out.append(rec)
-    # N2 backstop: review history is the lineage log, not the untracked
+    # Backstop: review history is the lineage log, not the untracked
     # working files. `.analysis/reviews/goldfish/*.json` is untracked, so
     # `git clean -fdx` / `git stash -u` / `git reset --hard` delete the call
     # files — but committed lineage `review` events and runs.log entries
@@ -821,55 +816,55 @@ def existing_calls(wd: Workdir, stage: str) -> list[dict]:
     return out
 
 
-def _lineage_and_chain_calls(wd: Workdir, stage: str) -> list[dict]:
+def _lineage_and_chain_calls(workdir: Workdir, stage: str) -> list[dict]:
     """Goldfish review events from the lineage log and runs.log as call-shaped dicts."""
-    found: list[dict] = []
+    backstop_calls: list[dict] = []
     try:
         from . import lineage as _lineage
-        lineage_evs = [e for e in _lineage.events(wd)
-                       if e.get("type") == "review" and e.get("kind") == "goldfish"
-                       and e.get("stage") == stage]
+        lineage_events = [event for event in _lineage.events(workdir)
+                       if event.get("type") == "review" and event.get("kind") == "goldfish"
+                       and event.get("stage") == stage]
     except Exception:
-        lineage_evs = []
-    chain_evs: list[dict] = []
+        lineage_events = []
+    runs_log_events: list[dict] = []
     try:
         from . import ledger as _ledger
-        chain_evs = [e for e in chain.read_records(_ledger.runs_log(wd))
+        runs_log_events = [e for e in chain.read_records(_ledger.runs_log(workdir))
                      if e.get("kind") == "goldfish" and e.get("stage") == stage]
     except Exception:
-        chain_evs = []
-    for e in lineage_evs + chain_evs:
+        runs_log_events = []
+    for event in lineage_events + runs_log_events:
         # `chain.append` overwrites a caller `seq` with the global chain
         # position, so the per-stage call counter lives in `review_seq`
         # (older entries coincide). The gate binds on (round, seq, packet,
         # request), which these carry verbatim from the original call.
-        seq = e.get("review_seq", e.get("seq"))
+        seq = event.get("review_seq", event.get("seq"))
         try:
             seq = int(seq)
         except (TypeError, ValueError):
             continue
-        found.append({"format": FORMAT_CALL, "stage": stage,
-                      "round": str(e.get("round") or ""),
-                      "seq": seq, "spec_hash": e.get("spec_hash"),
-                      "packet_hash": e.get("packet_hash"),
-                      "provider_request_id": e.get("request"),
-                      "verdict": e.get("verdict"), "model": e.get("model"),
+        backstop_calls.append({"format": FORMAT_CALL, "stage": stage,
+                      "round": str(event.get("round") or ""),
+                      "seq": seq, "spec_hash": event.get("spec_hash"),
+                      "packet_hash": event.get("packet_hash"),
+                      "provider_request_id": event.get("request"),
+                      "verdict": event.get("verdict"), "model": event.get("model"),
                       "backstop": "lineage-or-runs-log"})
-    return found
+    return backstop_calls
 
 
 def parse_verdicts(text: str, rounds: list[str]) -> dict[str, tuple[str, str]]:
     """Map each requested round to (verdict, objection). Missing rounds fail closed."""
-    found: dict[str, tuple[str, str]] = {}
+    verdicts_by_round: dict[str, tuple[str, str]] = {}
     for line in text.splitlines():
-        m = ROUND_LINE_RE.match(line.strip())
-        if m and m.group(1) in rounds:
-            found[m.group(1)] = (m.group(2).upper(), m.group(3).strip())
-    missing = [r for r in rounds if r not in found]
+        round_match = ROUND_LINE_RE.match(line.strip())
+        if round_match and round_match.group(1) in rounds:
+            verdicts_by_round[round_match.group(1)] = (round_match.group(2).upper(), round_match.group(3).strip())
+    missing = [r for r in rounds if r not in verdicts_by_round]
     if missing:
         raise DdaError(f"goldfish response names no verdict for round(s) {', '.join(missing)}; "
                        "recorded as-is and the round does not pass")
-    return found
+    return verdicts_by_round
 
 
 def _request_envelope(model: str, brief: str, manifest: dict) -> dict:
@@ -881,143 +876,143 @@ def _request_envelope(model: str, brief: str, manifest: dict) -> dict:
 
 def _request_hash(model: str, brief: str, packet_dir: Path, manifest: dict) -> str:
     digest = hashlib.sha256(f"{FORMAT_CALL}\n{model}\n".encode() + brief.encode() + b"\n[]\n")
-    for f in manifest["files"]:
-        data = (packet_dir / f["path"]).read_bytes()
-        if hashlib.sha256(data).hexdigest() != f["sha256"]:
-            raise DdaError(f"packet file changed on disk: {f['path']} (re-run `dda packet`)")
+    for file_entry in manifest["files"]:
+        data = (packet_dir / file_entry["path"]).read_bytes()
+        if hashlib.sha256(data).hexdigest() != file_entry["sha256"]:
+            raise DdaError(f"packet file changed on disk: {file_entry['path']} (re-run `dda packet`)")
         digest.update(data)
     return digest.hexdigest()
 
 
-def do_review_run(wd: Workdir, stage: str, round_: str | None = None,
+def do_review_run(workdir: Workdir, stage: str, round_: str | None = None,
                   model: str | None = None) -> dict:
-    wd.require_initialized()
+    workdir.require_initialized()
     stage = normalize_stage(stage)
-    comp = lockhash.compute(wd)
-    cfg = goldfish_config(wd)
-    rounds, need_goldfish = rounds_for(stage, comp.tier, comp.rung)
+    lock_components = lockhash.compute(workdir)
+    reviewer_config = goldfish_config(workdir)
+    rounds, need_goldfish = rounds_for(stage, lock_components.tier, lock_components.rung)
     if not need_goldfish:
-        raise DdaError(f"{comp.tier} {stage} review is a self cold re-read, not a goldfish call "
+        raise DdaError(f"{lock_components.tier} {stage} review is a self cold re-read, not a goldfish call "
                        f"(rounds {', '.join(rounds)} go in reviews/self/ as `self`, §5.3)")
     if round_ is not None:
-        rn = round_.strip().lower()
-        if rn not in rounds and stage == "teardown":
+        requested_round = round_.strip().lower()
+        if requested_round not in rounds and stage == "teardown":
             # Epoch round re-due after a post-data amendment at DECIDE+
             # (lineage.due_teardown_rounds): only rounds 1/3 in the current
             # epoch are runnable as `1@N` / `3@N`.
             from . import lockstate as _lockstate
-            cur_v = (_lockstate.read_lock(wd) or {}).get("version")
-            m = re.fullmatch(r"([13])@(\d+)", rn)
-            if m and isinstance(cur_v, int) and int(m.group(2)) == cur_v:
-                rounds = [*rounds, rn]
-        if rn not in rounds:
-            raise DdaError(f"round {round_!r} is not in the {comp.tier} {stage} round list "
+            current_lock_version = (_lockstate.read_lock(workdir) or {}).get("version")
+            epoch_match = re.fullmatch(r"([13])@(\d+)", requested_round)
+            if epoch_match and isinstance(current_lock_version, int) and int(epoch_match.group(2)) == current_lock_version:
+                rounds = [*rounds, requested_round]
+        if requested_round not in rounds:
+            raise DdaError(f"round {round_!r} is not in the {lock_components.tier} {stage} round list "
                            f"({', '.join(rounds)})")
-        rounds = [rn]
-    manifest = latest_packet(wd, stage)
+        rounds = [requested_round]
+    manifest = latest_packet(workdir, stage)
     packet_dir = Path(manifest["_dir"])
-    if manifest.get("spec_hash") != comp.spec_hash:
+    if manifest.get("spec_hash") != lock_components.spec_hash:
         raise DdaError("packet covers spec "
                        f"{(manifest.get('spec_hash') or '')[:12]} but the spec is now "
-                       f"{comp.spec_hash[:12]}; re-run `dda packet {stage}` before review")
-    model = model or (cfg["models"][0] if cfg["models"] else DEFAULT_MODEL)
-    # Lineage-wide re-run cap (M2): at most one re-run per round across ALL
+                       f"{lock_components.spec_hash[:12]}; re-run `dda packet {stage}` before review")
+    model = model or (reviewer_config["models"][0] if reviewer_config["models"] else DEFAULT_MODEL)
+    # Lineage-wide re-run cap: at most one re-run per round across ALL
     # spec versions in the lineage — an amendment never resets it.
-    prior = existing_calls(wd, stage)
-    for r in rounds:
-        if sum(1 for c in prior if str(c.get("round")) == r) >= 2:
-            raise DdaError(f"round {r} already ran twice in this lineage — fix the spec or report, "
+    prior_calls = existing_calls(workdir, stage)
+    for round_id in rounds:
+        if sum(1 for c in prior_calls if str(c.get("round")) == round_id) >= 2:
+            raise DdaError(f"round {round_id} already ran twice in this lineage — fix the spec or report, "
                            "re-run only the failed round, at most once per round. "
                            "An amendment does not reset the re-run limit (§5.0). "
                            "A second failure is stop-and-ask (§3.2 case 4, §5.3)")
     brief = build_brief(stage, rounds)
     brief_hash = lockhash.sha256_hex(brief.encode())
-    stub = _stub_verdict()
-    if stub is None and not (cfg.get("has_key") or os.environ.get(cfg["key_env"])):
+    stub_verdict = _stub_verdict()
+    if stub_verdict is None and not (reviewer_config.get("has_key") or os.environ.get(reviewer_config["key_env"])):
         # No provider key: below PUBLISH this degrades to self re-reads with
         # a footer caveat; at PUBLISH the analysis parks (§5.0 Fallback).
         # The degrade is a lineage event, and only counts when recorded
         # before any goldfish call (lineage view: degraded).
-        if comp.tier != "PUBLISH":
+        if lock_components.tier != "PUBLISH":
             from . import lineage as _lineage
             from . import lockstate as _lockstate
-            _lineage.stage_event(wd, "degrade", lock_hash=comp.lock_hash,
-                                 version=(_lockstate.read_lock(wd) or {}).get("version"),
+            _lineage.stage_event(workdir, "degrade", lock_hash=lock_components.lock_hash,
+                                 version=(_lockstate.read_lock(workdir) or {}).get("version"),
                                  stage=stage, rounds=list(rounds),
-                                 reason=f"no provider key ({cfg['key_env']} unset)")
-        raise DdaError(f"no provider key reachable ({cfg['key_env']} is unset and no vault entry); "
+                                 reason=f"no provider key ({reviewer_config['key_env']} unset)")
+        raise DdaError(f"no provider key reachable ({reviewer_config['key_env']} is unset and no vault entry); "
                        "goldfish rounds cannot run — below PUBLISH they degrade to self re-reads "
                        "with a footer caveat; at PUBLISH the analysis parks (§5.0 Fallback)")
-    if stub is not None:
-        text, rid_base = _stub_response(rounds, stub)
-        tin = estimate_tokens((brief).encode())
-        tout = estimate_tokens(text.encode())
-        rid = ""
+    if stub_verdict is not None:
+        response_text, raw_request_id = _stub_response(rounds, stub_verdict)
+        tokens_in = estimate_tokens((brief).encode())
+        tokens_out = estimate_tokens(response_text.encode())
+        provider_request_id = ""
     else:
-        user_msg = _inline_packet(packet_dir, manifest)
-        text, rid_base, tin, tout = _provider_call(cfg, model, brief, user_msg)
-        rid = rid_base
+        user_message = _inline_packet(packet_dir, manifest)
+        response_text, raw_request_id, tokens_in, tokens_out = _provider_call(reviewer_config, model, brief, user_message)
+        provider_request_id = raw_request_id
     request_hash = _request_hash(model, brief, packet_dir, manifest)
     try:
-        verdicts = parse_verdicts(text, rounds)
+        verdicts = parse_verdicts(response_text, rounds)
     except DdaError as exc:
         verdicts = {r: ("FAIL", str(exc)) for r in rounds}
     try:
-        seq_start = max([int(c.get("seq") or 0) for c in existing_calls(wd, stage)] + [0]) + 1
+        seq_start = max([int(c.get("seq") or 0) for c in existing_calls(workdir, stage)] + [0]) + 1
     except ValueError:
         seq_start = 1
     results = {}
-    base = reviews_dir(wd)
-    base.mkdir(parents=True, exist_ok=True)
-    is_stub = stub in ("pass", "fail")
-    for i, r in enumerate(rounds):
-        verdict, objection = verdicts[r]
+    goldfish_dir = reviews_dir(workdir)
+    goldfish_dir.mkdir(parents=True, exist_ok=True)
+    is_stub = stub_verdict in ("pass", "fail")
+    for i, round_id in enumerate(rounds):
+        verdict, objection = verdicts[round_id]
         call_seq = seq_start + i
         if is_stub:
-            rid = f"stub-{call_seq:04d}"
-        rec = {"format": FORMAT_CALL, "stage": stage, "round": r, "seq": call_seq,
-               "spec_hash": comp.spec_hash, "packet_hash": manifest["packet_hash"],
+            provider_request_id = f"stub-{call_seq:04d}"
+        call_record = {"format": FORMAT_CALL, "stage": stage, "round": round_id, "seq": call_seq,
+               "spec_hash": lock_components.spec_hash, "packet_hash": manifest["packet_hash"],
                "brief_hash": brief_hash, "request_hash": request_hash,
                "request": _request_envelope(model, brief, manifest),
-               "response": text, "verdict": verdict.lower(),
+               "response": response_text, "verdict": verdict.lower(),
                "objections": [objection] if verdict == "FAIL" and objection else [],
                "model": "stub" if is_stub else model,
                "provider": "stub" if is_stub else "api",
-               "provider_request_id": rid or f"stub-{call_seq:04d}",
-               "tokens_in": tin, "tokens_out": tout,
+               "provider_request_id": provider_request_id or f"stub-{call_seq:04d}",
+               "tokens_in": tokens_in, "tokens_out": tokens_out,
                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-        if not rec["provider_request_id"]:
-            rec["provider_request_id"] = f"stub-{call_seq:04d}"
-        (base / f"{stage}-r{r}-{call_seq:03d}.json").write_text(
-            json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        chain.append(ledger.runs_log(wd),
-                     {"type": "review", "kind": "goldfish", "stage": stage, "round": r,
-                      "seq": call_seq, "review_seq": call_seq, "verdict": rec["verdict"],
-                      "spec_hash": comp.spec_hash,
-                      "packet_hash": manifest["packet_hash"], "request": rec["provider_request_id"],
+        if not call_record["provider_request_id"]:
+            call_record["provider_request_id"] = f"stub-{call_seq:04d}"
+        (goldfish_dir / f"{stage}-r{round_id}-{call_seq:03d}.json").write_text(
+            json.dumps(call_record, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+        chain.append(ledger.runs_log(workdir),
+                     {"type": "review", "kind": "goldfish", "stage": stage, "round": round_id,
+                      "seq": call_seq, "review_seq": call_seq, "verdict": call_record["verdict"],
+                      "spec_hash": lock_components.spec_hash,
+                      "packet_hash": manifest["packet_hash"], "request": call_record["provider_request_id"],
                       "model": model})
         from . import lineage as _lineage
         from . import lockstate as _lockstate
-        _lineage.stage_event(wd, "review", lock_hash=comp.lock_hash,
-                             version=(_lockstate.read_lock(wd) or {}).get("version"),
-                             kind="goldfish", stage=stage, round=r, review_seq=call_seq,
-                             verdict=rec["verdict"], spec_hash=comp.spec_hash,
+        _lineage.stage_event(workdir, "review", lock_hash=lock_components.lock_hash,
+                             version=(_lockstate.read_lock(workdir) or {}).get("version"),
+                             kind="goldfish", stage=stage, round=round_id, review_seq=call_seq,
+                             verdict=call_record["verdict"], spec_hash=lock_components.spec_hash,
                              packet_hash=manifest["packet_hash"],
-                             request=rec["provider_request_id"], model=model)
-        with open(base / f"{stage}.md", "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(f"- round {r} seq {call_seq}: {rec['verdict']} "
-                     f"(req {rec['provider_request_id']}, model {model}, packet "
+                             request=call_record["provider_request_id"], model=model)
+        with open(goldfish_dir / f"{stage}.md", "a", encoding="utf-8", newline="\n") as summary_file:
+            summary_file.write(f"- round {round_id} seq {call_seq}: {call_record['verdict']} "
+                     f"(req {call_record['provider_request_id']}, model {model}, packet "
                      f"{manifest['packet_hash'][:12]})\n")
-        results[r] = rec
-    fails = sorted(r for r, rec in results.items() if rec["verdict"] != "pass")
+        results[round_id] = call_record
+    failed_rounds = sorted(r for r, call_record in results.items() if call_record["verdict"] != "pass")
     summary = "; ".join(f"round {r}: {results[r]['verdict']}" for r in rounds)
-    if fails:
-        second = any(sum(1 for c in prior if c.get("round") == r) >= 1 for r in fails)
-        note = ""
-        if second:
-            note = " Second failure in a round is stop-and-ask (§3.2 case 4): park and ask the user."
+    if failed_rounds:
+        is_second_failure = any(sum(1 for c in prior_calls if c.get("round") == r) >= 1 for r in failed_rounds)
+        stop_and_ask_note = ""
+        if is_second_failure:
+            stop_and_ask_note = " Second failure in a round is stop-and-ask (§3.2 case 4): park and ask the user."
         raise DdaError(f"goldfish {stage} recorded ({summary}); "
-                       f"fix the spec and re-run only the failed round(s) (`--round N`), at most once.{note}")
+                       f"fix the spec and re-run only the failed round(s) (`--round N`), at most once.{stop_and_ask_note}")
     return {"stage": stage, "rounds": rounds, "summary": summary, "results": results}
 
 
@@ -1025,26 +1020,26 @@ def _inline_packet(packet_dir: Path, manifest: dict) -> str:
     """The user message: the packet inlined as delimited files. Nothing else
     is in the request — no chat, no memory, no context files (§5.0)."""
     parts = []
-    for f in manifest["files"]:
-        data = (packet_dir / f["path"]).read_bytes()
-        parts.append(f"===== FILE {f['path']} =====\n" + data.decode("utf-8", errors="replace"))
+    for file_entry in manifest["files"]:
+        data = (packet_dir / file_entry["path"]).read_bytes()
+        parts.append(f"===== FILE {file_entry['path']} =====\n" + data.decode("utf-8", errors="replace"))
     return "\n".join(parts) + "\n"
 
 
-def self_response_path(wd: Workdir, stage: str, rnd: str) -> Path:
-    return wd.analysis / "reviews" / "self" / f"{stage}-round{rnd}.md"
+def self_response_path(workdir: Workdir, stage: str, round_id: str) -> Path:
+    return workdir.analysis / "reviews" / "self" / f"{stage}-round{round_id}.md"
 
 
-def review_summary(wd: Workdir) -> str:
+def review_summary(workdir: Workdir) -> str:
     """Canonical one-line review state for footers and gates."""
-    calls = existing_calls(wd, "teardown") + existing_calls(wd, "post-result")
+    calls = existing_calls(workdir, "teardown") + existing_calls(workdir, "post-result")
     if not calls:
         return "none recorded"
-    bits = []
-    for c in sorted(calls, key=lambda c: (c.get("stage"), c.get("round"), c.get("seq"))):
-        bits.append(f"{c.get('stage')} round {c.get('round')}: {c.get('verdict')} "
-                    f"(req {c.get('provider_request_id')}, model {c.get('model')})")
-    return "goldfish: " + "; ".join(bits)
+    summary_parts = []
+    for call in sorted(calls, key=lambda c: (c.get("stage"), c.get("round"), c.get("seq"))):
+        summary_parts.append(f"{call.get('stage')} round {call.get('round')}: {call.get('verdict')} "
+                    f"(req {call.get('provider_request_id')}, model {call.get('model')})")
+    return "goldfish: " + "; ".join(summary_parts)
 
 
 __all__ = ["normalize_stage", "required_rounds", "post_result_rounds", "rounds_for",

@@ -220,6 +220,10 @@ class TestPlanCovers(Base):
                     self.assertNotIn("major", info)
 
     def test_plan_never_satisfies_g8(self):
+        self.assertEqual(
+            [k for row, _ in requirements._TABLE[("G8", "PUBLISH")] for k in row],
+            ["signoff"],
+        )
         self.assertNotIn("plan", [k for row, _ in requirements._TABLE[("G8", "PUBLISH")] for k in row])
         for tier in ("EXPLORE", "DECIDE", "PUBLISH"):
             with self.subTest(tier=tier):
@@ -230,6 +234,7 @@ class TestPlanCovers(Base):
                 if tier == "PUBLISH":
                     self.assertFalse(ok, f"a plan yes satisfied G8: {notes}")
                     self.assertIn("major", info)
+                    self.assertEqual([i["kind"] for i in info["items"]], ["signoff"])
 
 
 class TestPlanBreakage(Base):

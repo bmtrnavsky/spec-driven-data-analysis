@@ -246,6 +246,18 @@ class TestBindingAndCli(Base):
     def test_bad_session_and_milestone(self):
         rc, _, _ = self.run_cli("start", str(self.wd.root), "--session", "../../evil")
         self.assertNotEqual(rc, 0)
+        rc, _, _ = self.run_cli("start", str(self.wd.root), "--session", "C:foo")
+        self.assertNotEqual(rc, 0)
+        self.assertIsNone(binding.SESSION_RE.match("C:foo"))
+        with self.assertRaises(binding.DdaError):
+            binding.session_file("C:foo")
+        with self.assertRaises(binding.DdaError):
+            ledger.heartbeat_log("C:foo")
+        self.assertIsNotNone(binding.SESSION_RE.match("s-ok_1.0"))
+        sf = binding.session_file("s-ok_1.0")
+        self.assertEqual(sf.parent, binding.sessions_dir().resolve())
+        hb = ledger.heartbeat_log("s-ok_1.0")
+        self.assertEqual(hb.parent, (binding.dda_home() / "heartbeat").resolve())
         rc, _, _ = self.run_cli("start", str(self.wd.root), "--session", "s", "--milestone", "nope")
         self.assertNotEqual(rc, 0)
 
@@ -315,11 +327,35 @@ class TestHookEntry(Base):
     def test_no_active_workdir_bad_payload_is_noop(self):
         self.assertEqual(self.hook("lockguard", None, raw="garbage"), (0, {}))
 
+    def test_bound_hook_rejects_colon_session_id(self):
+        self.run_cli("start", str(self.wd.root), "--session", "b-1")
+        rc, out = self.hook("lockguard", {"session_id": "C:foo", "tool_name": "read_file",
+                                          "tool_input": {"path": "x"}})
+        self.assertEqual((rc, out["action"]), (2, "block"))
+        self.assertEqual(self.hook("lockguard", {"session_id": "b-1", "tool_name": "terminal",
+                                                 "tool_input": {"command": "dda status"}}), (0, {}))
+
     def test_clean_dda_invocation(self):
-        ok = ["dda status", 'python "C:/x/scripts/dda.py" hash', "C:/p/dda.exe status"]
-        bad = ["dda approve spec", "dda release", "dda abandon wd --reason x", "dda.cmd release",
-               "dda status; cat x", "dda status | tee", "dda $(cat x)", "ddax status",
-               "python evil.py dda.py", "cat dda", "dda status\ncat x", "dda `id`", "dda status > out"]
+        ok = [
+            "dda status",
+            'python "C:/x/scripts/dda.py" hash',
+            "C:/p/dda.exe status",
+            'python -u "C:/x/scripts/dda.py" hash',
+            'python -I -S -B -E -P -O "C:/x/scripts/dda.py" status',
+            "python -I -m ddalib.cli status",
+        ]
+        bad = [
+            "dda approve spec", "dda release", "dda abandon wd --reason x", "dda.cmd release",
+            "dda status; cat x", "dda status | tee", "dda $(cat x)", "ddax status",
+            "python evil.py dda.py", "cat dda", "dda status\ncat x", "dda `id`", "dda status > out",
+            'python -c "import os" dda.py status',
+            "python -c dda.py status",
+            'python -I -c "import os" dda.py status',
+            "python -W ignore dda.py status",
+            "python -X dev dda.py status",
+            "python -3 dda.py status",
+            "python --unknown dda.py status",
+        ]
         for c in ok:
             self.assertTrue(hookentry.is_clean_dda_invocation("terminal", {"command": c}), c)
         for c in bad:

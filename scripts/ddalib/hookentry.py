@@ -21,8 +21,14 @@ SIDE_EFFECT = ("runlog", "driftnudge")
 
 
 def _implemented() -> dict[str, Any]:
+    """Maps every hook name in hooks.HOOKS to its bound-session runner."""
     from . import hooks
-    return {h: (lambda p, b, h=h: hooks.run_bound(h, p, b)) for h in hooks.HOOKS}
+    return {
+        hook_name: (
+            lambda payload, binding, hook_name=hook_name: hooks.run_bound(hook_name, payload, binding)
+        )
+        for hook_name in hooks.HOOKS
+    }
 
 
 # Hooks with real logic in this build. Everything else in BLOCKING is a fail-closed stub.
@@ -31,6 +37,9 @@ IMPLEMENTED: dict[str, Any] = _implemented()
 _DDA_NAMES = frozenset({"dda", "dda.cmd", "dda.bat", "dda.exe"})
 _PYTHON_RE = re.compile(r"^(python(3(\.\d+)?)?|py)(\.exe)?$")
 _SHELL_META_RE = re.compile(r"[;&|`<>\n\r]|\$\(")
+# Explicit allowlist of no-argument Python flags accepted before the script or `-m`.
+# Any other flag (especially -c, -W, -X, which take arguments) must fail closed.
+_SAFE_PY_FLAGS = frozenset({"-u", "-E", "-I", "-P", "-S", "-B", "-O"})
 
 
 def is_clean_dda_invocation(tool_name: str, tool_input: dict | None) -> bool:
@@ -38,43 +47,44 @@ def is_clean_dda_invocation(tool_name: str, tool_input: dict | None) -> bool:
     `dda` subcommands enforce their own rules (§6.2), so hooks pass them through."""
     if tool_name != "terminal" or not isinstance(tool_input, dict):
         return False
-    cmd = tool_input.get("command")
-    if not isinstance(cmd, str) or tool_input.get("background"):
+    command = tool_input.get("command")
+    if not isinstance(command, str) or tool_input.get("background"):
         return False
-    if _SHELL_META_RE.search(cmd):
+    if _SHELL_META_RE.search(command):
         return False
     try:
-        tokens = [t.strip('"\'') for t in shlex.split(cmd, posix=False)]
+        tokens = [t.strip('"\'') for t in shlex.split(command, posix=False)]
     except ValueError:
         return False
     if not tokens:
         return False
-    base = lambda t: re.split(r"[\\/]", t)[-1].lower()  # noqa: E731
-    if base(tokens[0]) in _DDA_NAMES:
-        rest = tokens[1:]
-    elif _PYTHON_RE.match(base(tokens[0])):
+    basename_lower = lambda t: re.split(r"[\\/]", t)[-1].lower()  # noqa: E731
+    if basename_lower(tokens[0]) in _DDA_NAMES:
+        subcommand_args = tokens[1:]
+    elif _PYTHON_RE.match(basename_lower(tokens[0])):
         # `python [-u] dda.py ...`, `python [-u] <path/>ddalib/cli.py ...`,
         # or `python [-u] -m dda|ddalib|ddalib.cli ...` — same recognition
         # as matching._dda_next_words (keep in sync).
-        rest = None
-        for k in range(1, len(tokens)):
-            bk = base(tokens[k])
-            if bk == "dda.py" or (bk == "cli.py" and "dda" in tokens[k].lower()):
-                rest = tokens[k + 1:]
+        subcommand_args = None
+        for token_index in range(1, len(tokens)):
+            token = tokens[token_index]
+            token_basename = basename_lower(token)
+            if token_basename == "dda.py" or (token_basename == "cli.py" and "dda" in token.lower()):
+                subcommand_args = tokens[token_index + 1:]
                 break
-            if tokens[k].strip("\"'").lower() == "-m" and k + 1 < len(tokens):
-                if tokens[k + 1].strip("\"'").lower() in ("dda", "ddalib", "ddalib.cli"):
-                    rest = tokens[k + 2:]
+            if token.strip("\"'").lower() == "-m" and token_index + 1 < len(tokens):
+                if tokens[token_index + 1].strip("\"'").lower() in ("dda", "ddalib", "ddalib.cli"):
+                    subcommand_args = tokens[token_index + 2:]
                 break
-            if tokens[k].startswith("-"):
+            if token in _SAFE_PY_FLAGS:
                 continue
-            break
-        if rest is None:
+            return False
+        if subcommand_args is None:
             return False
     else:
         return False
     # `dda approve`, `dda release`, and `dda abandon` are human-only (§6.0, §4.5): never pass them through.
-    return not (rest and rest[0] in ("approve", "release", "abandon"))
+    return not (subcommand_args and subcommand_args[0] in ("approve", "release", "abandon"))
 
 
 def dispatch(hook: str, payload: dict, binding: dict) -> tuple[dict, int]:

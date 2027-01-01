@@ -137,6 +137,93 @@ class TestReportLockValidity(HolesSetup):
         rc, out = self.cli("report", "--slug", "t1")
         self.assertNotEqual(rc, 0, f"report built over a stale lock: {out}")
 
+    def test_report_restamps_a_stale_short_footer(self):
+        """Re-reporting after an amendment must re-stamp answer.md's stale
+        glance footer instead of refusing (0.9.10 final report, open item 2)."""
+        from ddalib import footer
+        self.lock()
+        self.answer()
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, out)
+        answer = self.wd.analysis / "answer.md"
+        stale = footer.extract(answer.read_text(encoding="utf-8"))
+        self.assertIsNotNone(stale, "report did not stamp a glance footer into answer.md")
+        self.wd.spec_path.write_text(
+            self.wd.spec_path.read_text(encoding="utf-8").replace(
+                "## Prior exposure\nnone known", "## Prior exposure\nseen in a pilot"),
+            encoding="utf-8")
+        rc, out = self.cli("lock", "--amend", "prior exposure changed")
+        self.assertEqual(rc, 0, out)
+        current = footer.extract(footer.skeleton(self.wd, short=True))
+        self.assertNotEqual(stale.get("lock hash"), current.get("lock hash"),
+                            "the amendment left the lock hash unchanged; the footer cannot go stale")
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, f"report refused to re-run over a stale short footer: {out}")
+        self.assertEqual(footer.check(self.wd, answer.read_text(encoding="utf-8"), short=True), [],
+                         "answer.md still carries a stale footer after a successful report")
+        self.assertEqual(footer.extract(answer.read_text(encoding="utf-8")), current,
+                         "answer.md footer does not match the current lock and versions")
+        self.assertEqual(footer.check(self.wd, (self.wd.root / "reports" / "t1.md").read_text(
+            encoding="utf-8")), [], "rebuilt report footer does not verify")
+
+    def test_report_restamp_preserves_trailing_addendum(self):
+        from ddalib import footer
+        self.lock()
+        self.answer()
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, out)
+        answer = self.wd.analysis / "answer.md"
+        addendum = "## Addendum\n\nPost-amendment note with exact spacing.  \n\n### Subnote\nKept.\n"
+        answer.write_text(answer.read_text(encoding="utf-8") + "\n" + addendum, encoding="utf-8")
+        self.wd.spec_path.write_text(
+            self.wd.spec_path.read_text(encoding="utf-8").replace(
+                "## Prior exposure\nnone known", "## Prior exposure\nseen in a pilot"),
+            encoding="utf-8")
+        rc, out = self.cli("lock", "--amend", "prior exposure changed")
+        self.assertEqual(rc, 0, out)
+        current = footer.extract(footer.skeleton(self.wd, short=True))
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, f"report failed over short footer with addendum: {out}")
+        answer_text = answer.read_text(encoding="utf-8")
+        report_text = (self.wd.root / "reports" / "t1.md").read_text(encoding="utf-8")
+        self.assertEqual(footer.check(self.wd, answer_text, short=True), [])
+        self.assertEqual(footer.extract(answer_text), current)
+        self.assertEqual(answer_text[answer_text.index("## Addendum"):], addendum)
+        self.assertEqual(report_text[report_text.index("## Addendum"):], addendum)
+        removed = footer.remove_footer(answer_text)
+        self.assertEqual(removed[removed.index("## Addendum"):], addendum)
+        # Idempotent third run
+        rc, out = self.cli("report", "--slug", "t1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(answer.read_text(encoding="utf-8"), answer_text)
+
+    def test_report_refuses_forged_full_footer_with_trailing_addendum(self):
+        self.lock()
+        rc, sk = self.cli("footer")
+        self.assertEqual(rc, 0, sk)
+        forged = sk.replace((__import__("re").search(r"[0-9a-f]{12}", sk) or [None])[0] or "deadbeef", "0" * 12)
+        self.assertNotEqual(forged, sk)
+        body = "# Answer\n\nConversion rose.\n\n" + forged + "\n## Addendum\n\nUntouched.\n"
+        self.answer(body)
+        answer = self.wd.analysis / "answer.md"
+        before = answer.read_bytes()
+        rc, out = self.cli("report", "--slug", "t2")
+        self.assertNotEqual(rc, 0, f"report accepted a forged full footer: {out}")
+        self.assertIn("lock hash", out.lower())
+        self.assertEqual(answer.read_bytes(), before)
+        self.assertFalse((self.wd.root / "reports" / "t2.md").exists())
+
+    def test_report_re_reports_over_valid_full_footer(self):
+        from ddalib import footer
+        self.lock()
+        rc, sk = self.cli("footer")
+        self.assertEqual(rc, 0, sk)
+        self.answer("# Answer\n\nConversion rose.\n\n" + sk)
+        rc, out = self.cli("report", "--slug", "t3")
+        self.assertEqual(rc, 0, f"report refused a valid full footer: {out}")
+        report_text = (self.wd.root / "reports" / "t3.md").read_text(encoding="utf-8")
+        self.assertEqual(footer.check(self.wd, report_text), [])
+
     def test_report_refuses_forged_footer(self):
         self.lock()
         rc, sk = self.cli("footer")
@@ -144,8 +231,123 @@ class TestReportLockValidity(HolesSetup):
         forged = sk.replace((__import__("re").search(r"[0-9a-f]{12}", sk) or [None])[0] or "deadbeef", "0" * 12)
         self.assertNotEqual(forged, sk, "could not forge the footer (no lock hash found)")
         self.answer("# Answer\n\nConversion rose.\n\n" + forged)
+        answer = self.wd.analysis / "answer.md"
+        before = answer.read_bytes()
         rc, out = self.cli("report", "--slug", "t1")
         self.assertNotEqual(rc, 0, f"report copied a forged footer verbatim: {out}")
+        self.assertEqual(answer.read_bytes(), before)
+        self.assertFalse((self.wd.root / "reports" / "t1.md").exists())
+
+
+class TestFooterLineEndings(HolesSetup):
+    def test_replace_footer_preserves_crlf_bytes_outside_provenance(self):
+        from ddalib import footer
+        self.lock()
+        head = "# A\r\n\r\nbody\r\n\r\n"
+        tail = "## Addendum\r\n\r\nkeep  \r\n"
+        doc = head + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+        sk = footer.skeleton(self.wd)
+        out = footer.replace_footer(doc, sk)
+        self.assertTrue(out.startswith(head), repr(out[:60]))
+        self.assertTrue(out.endswith(tail), repr(out[-60:]))
+        self.assertEqual(footer.extract(out), footer.extract(sk))
+        section = out[out.index("## Provenance"):out.index("## Addendum")]
+        self.assertIn("\r\n", section)
+        self.assertNotIn("\n", section.replace("\r\n", ""), "replacement footer did not use CRLF")
+        self.assertNotIn("\n", out.replace("\r\n", ""), "a lone LF appeared in the CRLF document")
+
+    def test_remove_footer_preserves_crlf_bytes_outside_provenance(self):
+        from ddalib import footer
+        doc = ("# A\r\n\r\nbody\r\n\r\n## Provenance\r\n- lock hash: 000000000000\r\n\r\n"
+               "## Addendum\r\n\r\nkeep  \r\n")
+        self.assertEqual(footer.remove_footer(doc),
+                         "# A\r\n\r\nbody\r\n\r\n## Addendum\r\n\r\nkeep  \r\n")
+
+    def test_replace_footer_keeps_prefix_blank_lines_verbatim(self):
+        from ddalib import footer
+        tail = "## Tail\r\nKept  \r\n"
+        new = "## Provenance\n- new: yes\n"
+        for pre in ("# Answer\r\n\r\n\r\n", "# Answer\r\n"):
+            doc = pre + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+            out = footer.replace_footer(doc, new)
+            self.assertEqual(
+                out, pre + "## Provenance\r\n- new: yes\r\n\r\n" + tail, repr(pre))
+
+    def test_remove_footer_keeps_prefix_blank_lines_verbatim(self):
+        from ddalib import footer
+        tail = "## Tail\r\nKept  \r\n"
+        for pre in ("# Answer\r\n\r\n\r\n", "# Answer\r\n"):
+            doc = pre + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+            self.assertEqual(footer.remove_footer(doc), pre + tail, repr(pre))
+
+    def test_report_restamp_preserves_crlf_answer_and_trailing_section_bytes(self):
+        from ddalib import footer
+        self.lock()
+        head = b"# Answer\r\n\r\nObserved.\r\n\r\n\r\n"
+        tail = b"## Addendum\r\n\r\nkeep  \r\n"
+        stale = footer.skeleton(self.wd, short=True)
+        base = (head + b"## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail).decode("utf-8")
+        doc = footer.replace_footer(base, stale)
+        answer = self.wd.analysis / "answer.md"
+        answer.write_bytes(doc.encode("utf-8"))
+        self.wd.spec_path.write_text(
+            self.wd.spec_path.read_text(encoding="utf-8").replace(
+                "## Prior exposure\nnone known", "## Prior exposure\nseen in a pilot"),
+            encoding="utf-8")
+        rc, out = self.cli("lock", "--amend", "prior exposure changed")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.cli("report", "--slug", "crlf")
+        self.assertEqual(rc, 0, f"report failed over a CRLF answer: {out}")
+        first = answer.read_bytes()
+        self.assertTrue(first.startswith(head), repr(first[:60]))
+        self.assertTrue(first.endswith(tail), repr(first[-60:]))
+        self.assertNotIn(b"\n", first.replace(b"\r\n", b""), "report rewrote line endings")
+        self.assertEqual(footer.check(self.wd, first.decode("utf-8"), short=True), [])
+        rc, out = self.cli("report", "--slug", "crlf")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(answer.read_bytes(), first, "second report changed answer.md")
+
+    def test_refused_forged_full_footer_leaves_crlf_file_byte_identical(self):
+        from ddalib import footer
+        self.lock()
+        full = footer.skeleton(self.wd)
+        old_hash = footer.extract(full)["lock hash"]
+        forged = full.replace(old_hash, "0" * 12 if old_hash != "0" * 12 else "f" * 12)
+        self.assertNotEqual(forged, full)
+        doc = (b"# Answer\r\n\r\nObserved.\r\n\r\n" + forged.replace("\n", "\r\n").encode("utf-8")
+               + b"\r\n## Addendum\r\n\r\nUntouched.  \r\n")
+        answer = self.wd.analysis / "answer.md"
+        answer.write_bytes(doc)
+        before = answer.read_bytes()
+        rc, out = self.cli("report", "--slug", "crlf-forged")
+        self.assertNotEqual(rc, 0, f"report accepted a forged full CRLF footer: {out}")
+        self.assertIn("lock hash", out.lower())
+        self.assertEqual(answer.read_bytes(), before)
+        self.assertFalse((self.wd.root / "reports" / "crlf-forged.md").exists())
+
+    def test_with_deviations_preserves_crlf_body_before_provenance(self):
+        from ddalib import cli
+        head = "# Answer\r\n\r\nbody line\r\n\r\n"
+        tail = "## Tail\r\nkept  \r\n"
+        doc = head + "## Provenance\r\n- lock hash: 000000000000\r\n\r\n" + tail
+        out = cli._with_deviations(self.wd, doc)
+        self.assertTrue(out.startswith(head), repr(out[:60]))
+        self.assertIn("## What the run did on its own\r\n\r\nNone.\r\n\r\n## Provenance", out)
+        self.assertTrue(out.endswith(tail), repr(out[-40:]))
+        self.assertNotIn("\n", out.replace("\r\n", ""), "mixed line endings in the CRLF report")
+
+    def test_replace_footer_append_preserves_body_trailing_eols(self):
+        from ddalib import footer
+        new = "## Provenance\n- lock hash: 000000000000\n"
+        for eol, body in (("\r\n", "# Answer\r\n\r\nBody.  \r\n\r\n\r\n"),
+                          ("\n", "# Answer\n\nBody.  \n\n\n")):
+            with self.subTest(eol=repr(eol)):
+                out = footer.replace_footer(body, new)
+                self.assertEqual(
+                    out,
+                    body[:-len(eol)] + eol * 2 + "## Provenance" + eol
+                    + "- lock hash: 000000000000" + eol,
+                    repr(out))
 
 
 class TestGitcheckHardened(HolesSetup):

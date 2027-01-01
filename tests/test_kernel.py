@@ -61,8 +61,9 @@ CUSTOMERS = "name,plan\nAlice,pro\nBob,free\nCarol,pro\n"
 STUBS = {
     "pandas": "",
     "numpy": "",
-    "pyarrow": "",
-    "polars": "",
+    "pyarrow": ("class _NS:\n    def dataset(self, *a, **k):\n        return None\n"
+                "dataset = _NS()\n"),
+    "polars": "def read_csv(*a, **k):\n    return None\n",
     "duckdb": "def connect(*a, **k):\n    raise RuntimeError('stub')\n",
     "scipy": "",
     "statsmodels": "",
@@ -293,6 +294,18 @@ class TestKernelRun(Base):
             kernel.do_run(self.wd, "v1", str(self.wd.analysis / "variants" / "v1.py"), [], seed=1)
         self.assertIn("does not start", str(cm.exception))
 
+    def test_run_allowed_while_another_run_lock_held(self):
+        # Spec §10.1a (defect C): runs are concurrent; only baseline install
+        # refuses while a run is active. Replaces the old single-run refusal.
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        with kernel.kernel_run_slot("other-run"):
+            rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-ok", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec.get("stderr_tail"))
+
     def test_run_ignores_poisoned_pythonpath(self):
         # Isolation: a swapped `ddalib` on PYTHONPATH must not become the
         # kernel (launched `-I -P`, pinned back to the repo scripts dir).
@@ -443,9 +456,202 @@ class TestKernelRun(Base):
         self.assertTrue(rec.get("ipc"))
         self.assertTrue(rec.get("policy_hash"))
         self.assertEqual(list((self.wd.analysis / "runs").glob(".kernel-*.json")), [])
+        # The normal wrapped path is unchanged: every stub library wraps, so
+        # the record claims enforcement and names no unenforced path.
+        self.assertEqual(rec["network_policy"], "audit+wrapper-enforced", rec["wrappers"])
+        self.assertTrue(rec["wrappers"]["pyarrow"].startswith("enforced"), rec["wrappers"])
         # The kernel wrote derived output; the raw root is untouched.
         self.assertTrue((self.wd.root / "derived" / "out.csv").is_file())
         self.assertEqual((self.raw / "orders.csv").read_text(encoding="utf-8"), ORDERS)
+
+    def test_kernel_record_python_and_env_hash_come_from_preflight(self):
+        # The kernel can run under the home venv while a different Python
+        # launches dda: the record and hash must name the preflight interpreter.
+        from unittest import mock
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        preflight_versions = {package: "1.0" for package in kernel.BASELINE}
+        with mock.patch.object(kernel, "_preflight_baseline",
+                               return_value=(preflight_versions, [], {}, "9.9.9")):
+            rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-py", seed=5)
+        self.assertEqual(rec["returncode"], 0, rec.get("stderr_tail"))
+        self.assertEqual(rec["python"], "9.9.9")
+        self.assertNotEqual(rec["python"], sys.version.split()[0])
+        self.assertEqual(rec["environment_hash"], kernel.environment_hash(rec["baseline"], None, "9.9.9"))
+
+    def test_failed_pyarrow_wrap_degrades_to_detect_only(self):
+        # pyarrow imports (so the startup check passes) but wrapping raises:
+        # the record must name the unenforced gap plainly, never a bare
+        # `wrap-failed` line a reader has to interpret.
+        d = self.stub_baseline()
+        (d / "pyarrow.py").write_text(
+            "def __getattr__(name):\n"
+            "    raise RuntimeError('broken pyarrow in this test')\n",
+            encoding="utf-8")
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-wrapfail", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        state = rec["wrappers"]["pyarrow"]
+        self.assertTrue(state.startswith("detect-only"), state)
+        self.assertIn("broken pyarrow in this test", state)
+        self.assertNotIn("wrap-failed", state)
+        self.assertTrue(rec["network_policy"].startswith("detect-only"), rec["network_policy"])
+        self.assertIn("pyarrow", rec["network_policy"])
+
+    def test_do_run_treats_unknown_and_missing_wrappers_as_gap(self):
+        import json as _json
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        cases = [
+            ("v_missing", None, "wrappers"),
+            ("v_empty", {}, "wrappers"),
+            ("v_unknown", {"duckdb": "enforced", "pyarrow": "unexpected-state", "pandas": "via-audit-hook"}, "pyarrow"),
+        ]
+        for vid, wrappers_val, want in cases:
+            self.register(vid)
+            patch_code = (
+                "import json, os\n"
+                "p = os.environ['DDA_IPC_STATUS']\n"
+                "s = json.load(open(p, encoding='utf-8'))\n"
+                "s['run_id'] = os.environ['DDA_RUN_ID']\n"
+                "s['network_policy'] = 'audit+wrapper-enforced'\n"
+            )
+            if wrappers_val is None:
+                patch_code += "s.pop('wrappers', None)\n"
+            else:
+                patch_code += f"s['wrappers'] = {_json.dumps(wrappers_val)}\n"
+            patch_code += "open(p, 'w', encoding='utf-8').write(json.dumps(s))\n"
+            sp = self.write_variant_script(vid, body=patch_code)
+            rec = kernel.do_run(self.wd, vid, str(sp), [], session=f"s-{vid}", seed=1)
+            self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+            self.assertTrue(rec["status_trusted"], vid)
+            self.assertTrue(rec["network_policy"].startswith("detect-only (unenforced native path:"),
+                            f"{vid}: {rec['network_policy']}")
+            self.assertIn(want, rec["network_policy"], vid)
+
+    def test_boot_ipc_treats_unknown_and_empty_wrappers_as_gap(self):
+        import json as _json
+        self.stub_baseline()
+        self.lock()
+        lock = lockstate.read_lock(self.wd)
+        pol_path = self.tmp / "policy.json"
+        status_path = self.tmp / "ipc_status.json"
+        events_path = self.tmp / "ipc_events.jsonl"
+        pol_path.write_text(_json.dumps({
+            "workdir": str(self.wd.root),
+            "milestone": None,
+            "lock": lock,
+            "lock_hash": lock["lock_hash"],
+            "variant": "v1",
+            "run_id": "r-ipc-gap",
+            "session": "s-ipc-gap",
+            "seed": 1,
+            "raw_roots": [],
+            "derived_dir": str(self.wd.root / "derived"),
+            "outputs_dir": str(self.wd.root / "outputs"),
+            "status_file": str(status_path),
+            "events_file": str(events_path),
+        }), encoding="utf-8")
+        old_env = {k: os.environ.get(k) for k in ("DDA_POLICY_FILE", "DDA_IPC_STATUS", "DDA_IPC_EVENTS", "DDA_RUN_ID")}
+        old_hook = dict(kernel_bootstrap._HOOK_STATE)
+        old_apply = kernel_bootstrap.apply_wrappers
+        old_audit = kernel_bootstrap.install_audit_hook
+        old_redir = kernel_bootstrap.install_open_redirect
+        old_disp = kernel_bootstrap.install_display_limit
+
+        def restore():
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            kernel_bootstrap._HOOK_STATE.clear()
+            kernel_bootstrap._HOOK_STATE.update(old_hook)
+            kernel_bootstrap.apply_wrappers = old_apply
+            kernel_bootstrap.install_audit_hook = old_audit
+            kernel_bootstrap.install_open_redirect = old_redir
+            kernel_bootstrap.install_display_limit = old_disp
+
+        self.addCleanup(restore)
+        os.environ["DDA_POLICY_FILE"] = str(pol_path)
+        os.environ["DDA_IPC_STATUS"] = str(status_path)
+        os.environ["DDA_IPC_EVENTS"] = str(events_path)
+        os.environ["DDA_RUN_ID"] = "r-ipc-gap"
+        kernel_bootstrap.install_audit_hook = lambda ctx: {"audit_hook": "ok"}
+        kernel_bootstrap.install_open_redirect = lambda ctx: "ok"
+        kernel_bootstrap.install_display_limit = lambda ctx: "ok"
+
+        for wmap, expect_prefix, want in [
+            ({}, "detect-only (unenforced native path:", "wrappers"),
+            ({"duckdb": "enforced", "polars": "mystery"}, "detect-only (unenforced native path:", "polars"),
+            ({"duckdb": "enforced", "pandas": "via-audit-hook"}, "audit+wrapper-enforced", None),
+        ]:
+            kernel_bootstrap.apply_wrappers = lambda ctx, m=wmap: m
+            _ctx, status = kernel_bootstrap.boot_ipc()
+            self.assertTrue(status["network_policy"].startswith(expect_prefix), status["network_policy"])
+            if want:
+                self.assertIn(want, status["network_policy"])
+
+    def test_boot_treats_unknown_and_empty_wrappers_as_gap(self):
+        d = self.stub_baseline()
+        self.lock()
+        lock = lockstate.read_lock(self.wd)
+        status_path = self.tmp / "boot_status.json"
+        keys = ("DDA_WORKDIR", "DDA_LOCK_HASH", "DDA_VARIANT", "DDA_RUN_ID",
+                "DDA_KERNEL_STATUS", "DDA_POLICY_FILE", "DDA_SESSION", "DDA_MILESTONE")
+        old_env = {k: os.environ.get(k) for k in keys}
+        old_path = list(sys.path)
+        old_hook = dict(kernel_bootstrap._HOOK_STATE)
+        old_apply = kernel_bootstrap.apply_wrappers
+        old_audit = kernel_bootstrap.install_audit_hook
+        old_redir = kernel_bootstrap.install_open_redirect
+        old_disp = kernel_bootstrap.install_display_limit
+
+        def restore():
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            sys.path[:] = old_path
+            kernel_bootstrap._HOOK_STATE.clear()
+            kernel_bootstrap._HOOK_STATE.update(old_hook)
+            kernel_bootstrap.apply_wrappers = old_apply
+            kernel_bootstrap.install_audit_hook = old_audit
+            kernel_bootstrap.install_open_redirect = old_redir
+            kernel_bootstrap.install_display_limit = old_disp
+
+        self.addCleanup(restore)
+        sys.path.insert(0, str(d))
+        os.environ.pop("DDA_POLICY_FILE", None)
+        os.environ.pop("DDA_MILESTONE", None)
+        os.environ["DDA_WORKDIR"] = str(self.wd.root)
+        os.environ["DDA_LOCK_HASH"] = lock["lock_hash"]
+        os.environ["DDA_VARIANT"] = "v1"
+        os.environ["DDA_RUN_ID"] = "r-boot-gap"
+        os.environ["DDA_SESSION"] = "s-boot-gap"
+        os.environ["DDA_KERNEL_STATUS"] = str(status_path)
+        kernel_bootstrap.install_audit_hook = lambda ctx: {"audit_hook": "ok"}
+        kernel_bootstrap.install_open_redirect = lambda ctx: "ok"
+        kernel_bootstrap.install_display_limit = lambda ctx: "ok"
+
+        for wmap, expect_prefix, want in [
+            ({}, "detect-only (unenforced native path:", "wrappers"),
+            ({"duckdb": "enforced", "pyarrow": "wrap-failed: boom"}, "detect-only (unenforced native path:", "pyarrow"),
+            ({"duckdb": "enforced", "pandas": "via-audit-hook"}, "audit+wrapper-enforced", None),
+        ]:
+            kernel_bootstrap.apply_wrappers = lambda ctx, m=wmap: m
+            _ctx, status = kernel_bootstrap.boot()
+            self.assertTrue(status["network_policy"].startswith(expect_prefix), status["network_policy"])
+            if want:
+                self.assertIn(want, status["network_policy"])
 
     def test_kernel_refuses_raw_write_and_strange_host(self):
         self.lock()
@@ -539,6 +745,58 @@ class TestKernelRun(Base):
         with self.assertRaises(DdaError) as cm:
             kernel.do_run(self.wd, "v1", str(sp), [], session="s-spawn", seed=1)
         self.assertIn("refused", str(cm.exception))
+
+    def test_run_refuses_symlink_and_link(self):
+        # Contained kernel must refuse os.symlink and os.link unconditionally,
+        # even when both source and destination are benign paths in derived/.
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp_sym = self.write_variant_script(
+            "v1", "import os\n"
+                   "os.makedirs('derived', exist_ok=True)\n"
+                   "open('derived/a.txt', 'w').write('ok')\n"
+                   "os.symlink('derived/a.txt', 'derived/b_sym.txt')\n")
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_run(self.wd, "v1", str(sp_sym), [], session="s-sym", seed=1)
+        self.assertIn("refused", str(cm.exception))
+        self.assertFalse((self.wd.root / "derived" / "b_sym.txt").exists())
+
+        self.register("v2")
+        sp_lnk = self.write_variant_script(
+            "v2", "import os\n"
+                   "os.makedirs('derived', exist_ok=True)\n"
+                   "open('derived/a.txt', 'w').write('ok')\n"
+                   "os.link('derived/a.txt', 'derived/b_lnk.txt')\n")
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_run(self.wd, "v2", str(sp_lnk), [], session="s-lnk", seed=1)
+        self.assertIn("refused", str(cm.exception))
+        self.assertFalse((self.wd.root / "derived" / "b_lnk.txt").exists())
+
+    def test_run_refuses_read_through_symlink_to_analysis(self):
+        # A pre-existing symlink outside .analysis/ pointing inside .analysis/
+        # must resolve through canon() and be refused inside the kernel.
+        from ddalib import matching
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        derived = self.wd.root / "derived"
+        derived.mkdir(parents=True, exist_ok=True)
+        link = derived / "link_spec.md"
+        try:
+            os.symlink(self.wd.spec_path, link)
+        except OSError:
+            self.skipTest("symlinks are not permitted for this account")
+        self.assertEqual(matching.canon(str(link)), matching.canon(str(self.wd.spec_path)))
+        sp = self.write_variant_script(
+            "v1", "import os\n"
+                   "open('derived/link_spec.md', 'r', encoding='utf-8').read()\n")
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_run(self.wd, "v1", str(sp), [], session="s-symread", seed=1)
+        self.assertIn("KernelRefusal", str(cm.exception))
+        self.assertIn(".analysis is not accessible", str(cm.exception))
 
     def test_run_ignores_forged_status(self):
         # User code runs in the same process as the bootstrap and inherits
@@ -714,6 +972,159 @@ class TestFooterVariants(Base):
         self.register("v1")
         self.register("v2", parent="v1", why="cut", header={"population": "eu", "model": "diff"})
         self.assertEqual(footer.expected(self.wd)["n_tried"], 3)
+
+
+class TestFooterKernelPolicy(Base):
+    def test_footer_refuses_enforced_claim_over_detect_only_record(self):
+        from ddalib import gates5
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("qa")
+        sp = self.write_variant_script(
+            "qa",
+            body="import json, os\n"
+                 "p = os.environ['DDA_IPC_STATUS']\n"
+                 "s = json.load(open(p, encoding='utf-8'))\n"
+                 "s['run_id'] = os.environ['DDA_RUN_ID']\n"
+                 "s['wrappers'] = {'duckdb': 'mystery'}\n"
+                 "s['network_policy'] = 'audit+wrapper-enforced'\n"
+                 "open(p, 'w', encoding='utf-8').write(json.dumps(s))\n",
+        )
+        rec = kernel.do_run(self.wd, "qa", str(sp), [], session="qa", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        self.assertTrue(rec["network_policy"].startswith("detect-only"), rec["network_policy"])
+        self.assertIn("duckdb", rec["network_policy"])
+        sk = footer.skeleton(self.wd)
+        self.assertEqual(footer.check(self.wd, sk), [])
+        kern = footer.extract(sk)["kernel"]
+        self.assertIn("detect-only", kern)
+        self.assertIn("duckdb", kern)
+        self.assertNotIn("see report body", kern)
+        claim = sk.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertNotEqual(claim, sk)
+        problems = footer.check(self.wd, claim)
+        self.assertTrue(problems, "footer.check accepted an enforced claim over a detect-only record")
+        self.assertTrue(any("network policy" in p for p in problems), problems)
+        (self.wd.analysis / "answer.md").write_text("# QA\n\n" + claim, encoding="utf-8")
+        passed, reason, _ = gates5.gate_g8(self.wd)
+        self.assertFalse(passed)
+        self.assertIn("network policy", reason)
+
+    def test_footer_skeleton_renders_enforced_policy_and_verifies(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-enf", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        self.assertEqual(rec["network_policy"], "audit+wrapper-enforced", rec["wrappers"])
+        sk = footer.skeleton(self.wd)
+        kern = footer.extract(sk)["kernel"]
+        for want in ("audit+wrapper-enforced", "seed 1", rec["environment_hash"][:12],
+                     "audit hook", "wrappers:"):
+            self.assertIn(want, kern)
+        self.assertEqual(footer.check(self.wd, sk), [])
+        bad = sk.replace("audit+wrapper-enforced", "detect-only (x)")
+        self.assertNotEqual(bad, sk)
+        problems = footer.check(self.wd, bad)
+        self.assertTrue(any("network policy" in p for p in problems), problems)
+
+    def test_footer_kernel_policy_follows_the_reference_run_when_records_differ(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-ref", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        self.assertEqual(rec["network_policy"], "audit+wrapper-enforced")
+        lock = lockstate.read_lock(self.wd)
+        extra = dict(rec)
+        extra["run_id"] = "extra-ref"
+        extra["wrappers"] = {"duckdb": "enforced", "polars": "enforced",
+                             "pyarrow": "detect-only (not installed)"}
+        extra["network_policy"] = "audit+wrapper-enforced"  # false stored claim; must be recomputed
+        kp = self.wd.analysis / "runs" / "kernels" / "extra-ref.json"
+        kp.write_text(json.dumps(extra), encoding="utf-8")
+        chain.append(ledger.specs_tried(self.wd), {
+            "type": "run", "variant": "v1", "run_id": "extra-ref", "lock_hash": lock["lock_hash"],
+            "kernel": "runs/kernels/extra-ref.json",
+            "kernel_hash": hashlib.sha256(kp.read_bytes()).hexdigest(), "returncode": 0})
+        sk = footer.skeleton(self.wd)
+        kern = footer.extract(sk)["kernel"]
+        self.assertIn("detect-only", kern)
+        self.assertIn("pyarrow", kern)
+        self.assertNotIn("audit+wrapper-enforced", kern)
+        claim = sk.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertTrue(any("network policy" in p for p in footer.check(self.wd, claim)))
+
+    def test_footer_kernel_policy_record_missing_or_unreadable_refuses_enforced_claim(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-miss", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        kp = self.wd.analysis / "runs" / "kernels" / f"{rec['run_id']}.json"
+        original = kp.read_bytes()
+        kp.unlink()
+        self.assertIsNone(kernel.reference_kernel_record(self.wd))
+        sk = footer.skeleton(self.wd)
+        kern = footer.extract(sk)["kernel"]
+        self.assertEqual(kern, "see report body")
+        self.assertEqual(footer.check(self.wd, sk), [])
+        claim = sk.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertTrue([p for p in footer.check(self.wd, claim) if "no verified kernel record" in p])
+        kp.write_bytes(original + b" ")
+        self.assertIsNone(kernel.reference_kernel_record(self.wd))
+        sk2 = footer.skeleton(self.wd)
+        self.assertEqual(footer.extract(sk2)["kernel"], "see report body")
+        self.assertEqual(footer.check(self.wd, sk2), [])
+        claim2 = sk2.replace(f"- **Kernel:** {kern}", "- **Kernel:** audit+wrapper-enforced")
+        self.assertTrue([p for p in footer.check(self.wd, claim2) if "no verified kernel record" in p])
+
+    def test_reference_kernel_record_rejects_kernel_path_outside_runs_kernels(self):
+        self.lock()
+        lock = lockstate.read_lock(self.wd)
+        decoy = self.wd.analysis / "outside-kernel.json"
+        decoy.write_text(json.dumps({"forged": True}), encoding="utf-8")
+        digest = hashlib.sha256(decoy.read_bytes()).hexdigest()
+        for kernel_field in (str(decoy), "runs/kernels/../../outside-kernel.json"):
+            chain.append(ledger.specs_tried(self.wd), {
+                "type": "run", "variant": "v1", "run_id": "evil",
+                "lock_hash": lock["lock_hash"], "kernel": kernel_field,
+                "kernel_hash": digest, "returncode": 0})
+            self.assertIsNone(kernel.reference_kernel_record(self.wd), kernel_field)
+
+    def test_footer_kernel_field_checks_seed_audit_hook_and_wrappers(self):
+        self.stub_baseline()
+        self.lock()
+        self.profile()
+        self.register("v1")
+        sp = self.write_variant_script("v1")
+        rec = kernel.do_run(self.wd, "v1", str(sp), [], session="s-fields", seed=1)
+        self.assertEqual(rec["returncode"], 0, rec["stderr_tail"])
+        sk = footer.skeleton(self.wd)
+        self.assertEqual(footer.check(self.wd, sk), [])
+        bad_seed = sk.replace("seed 1", "seed 99")
+        self.assertNotEqual(bad_seed, sk)
+        self.assertTrue([p for p in footer.check(self.wd, bad_seed) if "seed" in p])
+        kern = footer.extract(sk)["kernel"]
+        wrap_txt = kern.split("wrappers:", 1)[1].strip()
+        kept = ", ".join(part for part in wrap_txt.split(", ") if not part.startswith("pyarrow "))
+        self.assertNotEqual(kept, wrap_txt)
+        # The record's pandas detail also names pyarrow, and the planned check
+        # is name-presence over the row, so strip every mention of pyarrow.
+        bad_wrap = sk.replace(wrap_txt, kept.replace("pyarrow", "x"))
+        self.assertTrue([p for p in footer.check(self.wd, bad_wrap) if "pyarrow" in p])
+        hook = rec["audit_hook"]
+        self.assertTrue(hook and hook in sk)
+        bad_hook = sk.replace(f"audit hook {hook}; ", "")
+        self.assertNotEqual(bad_hook, sk)
+        self.assertTrue([p for p in footer.check(self.wd, bad_hook) if "audit-hook" in p])
 
 
 if __name__ == "__main__":

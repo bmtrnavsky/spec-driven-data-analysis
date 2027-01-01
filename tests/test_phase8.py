@@ -180,8 +180,9 @@ class P8Setup(unittest.TestCase):
         stubs = {
             "pandas": "",
             "numpy": "",
-            "pyarrow": "",
-            "polars": "",
+            "pyarrow": ("class _NS:\n    def dataset(self, *a, **k):\n        return None\n"
+                        "dataset = _NS()\n"),
+            "polars": "def read_csv(*a, **k):\n    return None\n",
             "duckdb": "def connect(*a, **k):\n    raise RuntimeError('stub')\n",
             "scipy": "",
             "statsmodels": "",
@@ -291,6 +292,40 @@ class TestProfile(P8Setup):
         rc, out = self.cli("profile")
         self.assertEqual(rc, 0, f"second profile failed: {out}")
 
+    def test_source_named_manifest_json_keeps_its_copy(self):
+        source_bytes = b'{"rows": [1, 2, 3]}\n'
+        (self.raw / "manifest.json").write_bytes(source_bytes)
+        self.lock()
+        rc, out = self.cli("profile")
+        self.assertEqual(rc, 0, f"profile failed: {out}")
+        snapshots = list((self.wd.root / "derived" / "snapshots").glob("sales@*"))
+        self.assertEqual(len(snapshots), 1)
+        snap_dir = snapshots[0]
+        own_manifest = json.loads((snap_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(own_manifest), {"alias", "asof", "combined", "files"})
+        copy = snap_dir / "manifest-2.json"
+        self.assertTrue(copy.is_file(),
+                        f"source copy missing; snapshot files: {sorted(p.name for p in snap_dir.iterdir())}")
+        self.assertEqual(copy.read_bytes(), source_bytes)
+        profile = json.loads((self.wd.analysis / "profile.json").read_text(encoding="utf-8"))
+        entries = profile["aliases"]["sales"]["files"]
+        rels = {Path(live).name: entry["rel"] for live, entry in entries.items()}
+        self.assertEqual(rels["manifest.json"], "manifest-2.json")
+
+    def test_source_named_manifest_json_ignores_letter_case(self):
+        source_bytes = b'{"rows": [4, 5]}\n'
+        (self.raw / "MANIFEST.JSON").write_bytes(source_bytes)
+        self.lock()
+        rc, out = self.cli("profile")
+        self.assertEqual(rc, 0, f"profile failed: {out}")
+        snap_dir = next((self.wd.root / "derived" / "snapshots").glob("sales@*"))
+        own_manifest = json.loads((snap_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(own_manifest), {"alias", "asof", "combined", "files"})
+        copy = snap_dir / "MANIFEST-2.JSON"
+        self.assertTrue(copy.is_file(),
+                        f"source copy missing; snapshot files: {sorted(p.name for p in snap_dir.iterdir())}")
+        self.assertEqual(copy.read_bytes(), source_bytes)
+
     def test_schema_change_fails_closed_until_amendment(self):
         self.lock()
         self.assertEqual(self.cli("profile")[0], 0)
@@ -363,6 +398,23 @@ class TestG2(P8Setup):
         rc, out = self.cli("gate", "G2")
         self.assertNotEqual(rc, 0, f"G2 passed glance with PII: {out}")
         self.assertIn("rung", out.lower())
+
+    def test_eval_check_refuses_symlink_escape(self):
+        from ddalib import stage8
+        outputs = self.wd.root / "outputs"
+        outputs.mkdir(parents=True, exist_ok=True)
+        outside = self.tmp / "outside.txt"
+        outside.write_text("secret", encoding="utf-8")
+        link = outputs / "escape.txt"
+        try:
+            os.symlink(outside, link)
+        except OSError:
+            self.skipTest("symlinks are not permitted for this account")
+        sha = stage8.sha256_file(outside)
+        res = stage8.run_eval_checks(self.wd, [{"case": "c1", "check": {"file": "outputs/escape.txt", "sha256": sha}}])
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["status"], "fail")
+        self.assertIn("resolves outside", res[0]["note"])
 
 
 if __name__ == "__main__":

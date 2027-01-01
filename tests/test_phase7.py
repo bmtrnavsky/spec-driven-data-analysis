@@ -205,6 +205,30 @@ class TestReviewRun(P7Setup):
         runs = (self.wd.analysis / "runs.log").read_text(encoding="utf-8")
         self.assertIn('"type":"review"', runs)
 
+    def test_provider_call_records_its_token_counts(self):
+        self.assertEqual(self.cli("packet", "teardown")[0], 0)
+        import os as _os
+        from unittest import mock
+        from ddalib import review as _review
+        rounds, _need = _review.rounds_for("teardown", "DECIDE", "glance")
+        body = "\n".join(f"ROUND {r}: PASS" for r in rounds) + "\n"
+
+        def fake_provider(config, model, system, user):
+            return body, "req-1", 11, 22
+
+        with mock.patch.dict(_os.environ, {"DDA_GOLDFISH_API_KEY": "test-key"}):
+            _os.environ.pop("DDA_GOLDFISH_STUB", None)
+            with mock.patch.object(_review, "_provider_call", side_effect=fake_provider):
+                _review.do_review_run(self.wd, "teardown")
+        import json
+        recs = sorted((self.wd.analysis / "reviews" / "goldfish").glob("teardown-*.json"))
+        self.assertTrue(recs, "provider review run must record calls")
+        rec = json.loads(recs[0].read_text(encoding="utf-8"))
+        self.assertEqual(rec["provider"], "api")
+        self.assertEqual(rec["provider_request_id"], "req-1")
+        self.assertEqual(rec["tokens_in"], 11)
+        self.assertEqual(rec["tokens_out"], 22)
+
     def test_reroll_is_counted_not_hidden(self):
         self.assertEqual(self.cli("packet", "teardown")[0], 0)
         self.write_spec(tier="This is a DECIDE analysis.", rung="glance")
