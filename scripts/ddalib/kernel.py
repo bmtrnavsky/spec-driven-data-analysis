@@ -1036,9 +1036,15 @@ def _checked_baseline(bootstrap_path: str, child_env: dict, baseline_dir: str, k
         raise DdaError(f"dda kernel does not start: baseline preflight failed: {preflight_err} (§10.1a)")
     if missing:
         shutil.rmtree(ipc_dir, ignore_errors=True)
+        if venv_python().is_file():
+            remediation = 'install the pinned set: dda baseline install --yes "<their words>"'
+        else:
+            # Baseline install refuses without the shared interpreter (it never
+            # installs into the launcher's Python), so name the venv command.
+            remediation = (f"the shared SDDA interpreter is missing ({venv_python().as_posix()}) — "
+                           f"run `dda install --venv` first")
         raise DdaError(f"dda kernel does not start: missing baseline packages: "
-                       f"{', '.join(missing)} (§10.1a); install the pinned set: "
-                       f"dda baseline install --yes \"<their words>\"")
+                       f"{', '.join(missing)} (§10.1a); {remediation}")
     env_hash = environment_hash(versions, kernel_config_text.encode("utf-8") if kernel_config_text is not None else None,
                                 python_version)
     return versions, env_hash, python_version

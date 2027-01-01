@@ -1425,7 +1425,11 @@ class TestKernelDoRunCharacterization(_CharBase):
         self.register("v1")
         script = self.write_variant_script("v1", body="print('ok')\n")
         seen, recording = self._spy_mkdtemp(kernel)
-        with patch.object(kernel.tempfile, "mkdtemp", side_effect=recording):
+        shared = self.tmp / "shared-python"
+        shared.write_text("", encoding="utf-8")
+        with patch.object(kernel, "venv_python", return_value=shared), \
+             patch.object(kernel, "kernel_python", return_value=sys.executable), \
+             patch.object(kernel.tempfile, "mkdtemp", side_effect=recording):
             with self.assertRaises(DdaError) as cm:
                 kernel.do_run(self.wd, "v1", str(script), [])
         self.assertEqual(
@@ -1437,6 +1441,19 @@ class TestKernelDoRunCharacterization(_CharBase):
         st_types = [r.get("type") for r in chain.read_records(ledger.specs_tried(self.wd))]
         self.assertNotIn("freeze", st_types)
         self.assertNotIn("run", st_types)
+
+    def test_missing_baseline_and_missing_interpreter_names_install_venv(self):
+        self.stub_baseline(broken="duckdb")
+        self.lock()
+        self.profile()
+        self.register("v1")
+        script = self.write_variant_script("v1", body="print('ok')\n")
+        self.assertEqual(kernel.kernel_python(), sys.executable)
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_run(self.wd, "v1", str(script), [])
+        self.assertIn("missing baseline packages: duckdb", str(cm.exception))
+        self.assertIn("dda install --venv", str(cm.exception))
+        self.assertNotIn("dda baseline install", str(cm.exception))
 
     def test_default_seed_script_args_and_dead_proxy_env(self):
         self.stub_baseline()
