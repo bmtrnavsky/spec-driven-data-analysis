@@ -690,8 +690,26 @@ def baseline_report() -> dict:
             "python": python_version, "preflight_error": error_message}
 
 
+def install_python() -> str:
+    """Interpreter a baseline install targets: the shared home venv, never sys.executable.
+
+    Installing into the Python that launched dda would modify the caller's own
+    environment (SPEC separation), so a missing shared venv refuses instead.
+    """
+    python_path = venv_python()
+    if python_path.is_file():
+        return python_path.as_posix()
+    raise DdaError(f"the shared SDDA interpreter is missing ({python_path.as_posix()}); "
+                   f"run `dda install --venv` first — baseline install never installs into the Python that launched dda")
+
+
 def kernel_python() -> str:
-    """Interpreter for the kernel and the baseline: the shared home venv when it exists."""
+    """Interpreter for the kernel run path: the shared home venv when it exists, else the launcher.
+
+    Run-path callers `_preflight_baseline()` and `do_run()` keep this fallback
+    (unchanged; the review did not object to them). The install path uses
+    `install_python()` instead, which refuses when the shared venv is missing.
+    """
     python_path = venv_python()
     return python_path.as_posix() if python_path.is_file() else sys.executable
 
@@ -701,12 +719,15 @@ def baseline_install_argv() -> list[str]:
 
     uv when it is on PATH (the plugin venv is uv-managed and ships no pip),
     otherwise the interpreter's own pip. Both enforce `--require-hashes`.
+    Refuses before building either command when the shared interpreter is
+    missing, so no installer can fall back to `sys.executable`.
     """
+    python = install_python()
     uv_path = shutil.which("uv")
     if uv_path:
-        return [uv_path, "pip", "install", "--require-hashes", "--python", kernel_python(),
+        return [uv_path, "pip", "install", "--require-hashes", "--python", python,
                 "-r", str(BASELINE_LOCK)]
-    return [kernel_python(), "-m", "pip", "install", "--require-hashes",
+    return [python, "-m", "pip", "install", "--require-hashes",
             "-r", str(BASELINE_LOCK)]
 
 

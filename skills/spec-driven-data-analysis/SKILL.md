@@ -67,10 +67,14 @@ or the profiles your board can assign to.
 4. Kernel baseline, before the work starts: `dda doctor` must show
    `[kernel-baseline]` with no FAIL. A `FAIL` means a baseline package is
    missing or unimportable and `dda run` will refuse: do not start, and do not
-   install anything yourself. Report what is missing, the pinned versions, the
+   install anything yourself. First check `[interpreter]`: when `venv-home`
+   warns, the shared interpreter is missing and baseline install refuses — the
+   command is `dda install --venv`; baseline install applies only once the
+   shared interpreter exists. Report what is missing, the pinned versions, the
    interpreter it targets, and the exact command the section names, and ask
-   once. On a yes, run `dda baseline install --yes "<their words>"`, then
-   `dda doctor` again and read the per-package result back to them. A package
+   once. On a yes, run that command (`dda install --venv` when the shared
+   interpreter is missing, otherwise `dda baseline install --yes "<their words>"`),
+   then `dda doctor` again and read the per-package result back to them. A package
    still missing stops the work: say which one. Install only before a run,
    never during one. A `warn` line (`baseline-wrap:*`) is not that: the package
    is installed and the run proceeds, but that library's native guardrail is
@@ -90,7 +94,9 @@ Paste this at the top of the analyst's card, filled in:
     2. Second tool call: dda status. Confirm the workdir, and confirm "hooks: seen".
        Hooks not seen: block the card, "DDA guardrails are not running in this profile."
     3. Before any run: dda doctor. If [kernel-baseline] shows FAIL, report it and ask;
-       on a yes run dda baseline install --yes "<their words>", then dda doctor again.
+       on a yes run the command doctor names: dda install --venv first when the shared
+       interpreter is missing (baseline install refuses without it), otherwise
+       dda baseline install --yes "<their words>"; then dda doctor again.
        A warn on baseline-wrap:* does not block: note it and run.
     4. At each human stop (spec, tier, config, report), block the card with the exact
        `dda approve ...` command for the user to run in their own terminal.

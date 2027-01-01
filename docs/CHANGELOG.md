@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Baseline install never installs into the launcher's Python.** When the shared
+  home interpreter is missing, `dda baseline install` now refuses before any
+  installer command runs and names `dda install --venv`; it no longer falls back
+  to `sys.executable` for installing (uv and pip backends both). `dda doctor`'s
+  missing-package check and `skills/spec-driven-data-analysis/SKILL.md` give the
+  same guidance: `dda install --venv` first, baseline install only once the
+  shared interpreter exists.
 - README: the upgrade, uninstall and lockout steps moved below "How to use it". A banner at the top links to them,
   so the page now opens with what SDDA does and a terminal demo.
 - README: added a terminal demo built from real output of `python examples/run_demo.py` (see
