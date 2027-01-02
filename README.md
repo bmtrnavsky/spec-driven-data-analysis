@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes-Plugin-teal.svg)](https://hermes-agent.nousresearch.com/docs)
-[![Version](https://img.shields.io/badge/version-0.9.12-orange.svg)](docs/CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.13-orange.svg)](docs/CHANGELOG.md)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://nipunaranasinghe.github.io/awesome-ai-agents/#emerging?q=spec-driven-data-analysis)
 
 > **Updating from 0.9.11 or older?** Read [Upgrade, uninstall, or fix a lockout](#upgrade-uninstall-or-fix-a-lockout)

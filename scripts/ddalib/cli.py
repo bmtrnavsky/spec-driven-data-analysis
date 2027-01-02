@@ -155,7 +155,9 @@ def _ensure_home_venv() -> Path:
                 raise DdaError("uv not found on PATH; install uv or create the SDDA home venv manually (Python >= 3.11)")
             if target.exists():
                 shutil.rmtree(target, ignore_errors=True)  # incomplete dir (no python) left under the lock
-            subprocess.run([uv_path, "venv", "--python", ">=3.11", str(target)], check=True)
+            # UV_PYTHON, not --python >=3.11: a .cmd shim on Windows parses `>` as a redirect.
+            env = dict(os.environ, UV_PYTHON=">=3.11")
+            subprocess.run([uv_path, "venv", str(target)], check=True, env=env)
             if not venv_python().is_file():
                 raise DdaError(f"uv finished but {venv_python()} is missing")
             return target

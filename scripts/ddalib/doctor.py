@@ -202,9 +202,18 @@ def baseline_checks() -> list[dict]:
         for library, detail in kernel.wrapper_gaps(wrapper_states):
             checks.append(_check("warn", f"baseline-wrap:{library}", detail[:200]))
     if baseline_report["missing"]:
-        checks.append(_check("fail", "kernel-baseline-install",
-                             f"{len(baseline_report['missing'])} of {len(kernel.BASELINE)} missing; install the pinned "
-                             f"set with `dda baseline install --yes \"<their words>\"`"))
+        missing_count = len(baseline_report["missing"])
+        if venv_python().is_file():
+            checks.append(_check("fail", "kernel-baseline-install",
+                                 f"{missing_count} of {len(kernel.BASELINE)} missing; install the pinned "
+                                 f"set with `dda baseline install --yes \"<their words>\"`"))
+        else:
+            # Baseline install refuses without the shared interpreter (it never
+            # installs into the launcher's Python), so name the venv command.
+            checks.append(_check("fail", "kernel-baseline-install",
+                                 f"{missing_count} of {len(kernel.BASELINE)} missing; the shared SDDA interpreter is "
+                                 f"missing ({venv_python().as_posix()}) — run `dda install --venv` first, "
+                                 f"then `dda doctor` again"))
     return checks
 
 

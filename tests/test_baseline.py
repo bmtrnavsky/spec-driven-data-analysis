@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -53,6 +54,12 @@ class BaselineTests(unittest.TestCase):
         self._saved_argv = kernel.baseline_install_argv
         self.addCleanup(setattr, kernel, "baseline_install_argv", self._saved_argv)
 
+    def shared_interpreter(self) -> Path:
+        """A fake shared-interpreter file for tests where the venv exists (never executed)."""
+        fake = self.tmp / "shared-python"
+        fake.write_text("", encoding="utf-8")
+        return fake
+
     def stack(self, missing: str | None = None) -> Path:
         d = self.tmp / "stubs"
         d.mkdir(exist_ok=True)
@@ -89,7 +96,9 @@ class BaselineTests(unittest.TestCase):
         self.stack(missing="pyarrow")
         rep = kernel.baseline_report()
         self.assertEqual(rep["missing"], ["pyarrow"])
-        checks = {c["name"]: c for c in doctor.baseline_checks()}
+        # With the shared interpreter present, the baseline-install guidance stays.
+        with mock.patch.object(doctor, "venv_python", return_value=self.shared_interpreter()):
+            checks = {c["name"]: c for c in doctor.baseline_checks()}
         self.assertEqual(checks["baseline:pyarrow"]["status"], "fail")
         self.assertIn("missing", checks["baseline:pyarrow"]["detail"])
         self.assertEqual(checks["baseline:pandas"]["status"], "pass")
@@ -97,6 +106,14 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(install["status"], "fail")
         self.assertIn("1 of 15 missing", install["detail"])
         self.assertIn('dda baseline install --yes "<their words>"', install["detail"])
+
+    def test_missing_package_and_missing_interpreter_directs_to_install_venv(self):
+        self.stack(missing="pyarrow")
+        checks = {c["name"]: c for c in doctor.baseline_checks()}
+        install = checks["kernel-baseline-install"]
+        self.assertEqual(install["status"], "fail")
+        self.assertIn("dda install --venv", install["detail"])
+        self.assertNotIn("dda baseline install", install["detail"])
 
     def test_partial_failure_reports_each_package_and_stops(self):
         # The install runs without error but the stack stays incomplete: the
@@ -377,10 +394,46 @@ class BaselineTests(unittest.TestCase):
     def test_install_argv_requires_hashes_for_uv_and_pip(self):
         old_which = shutil.which
         self.addCleanup(setattr, shutil, "which", old_which)
-        shutil.which = lambda _name: "/fake/uv"
-        self.assertIn("--require-hashes", kernel.baseline_install_argv())
-        shutil.which = lambda _name: None
-        self.assertIn("--require-hashes", kernel.baseline_install_argv())
+        fake = self.shared_interpreter().as_posix()
+        with mock.patch.object(kernel, "venv_python", return_value=Path(fake)):
+            shutil.which = lambda _name: "/fake/uv"
+            argv = kernel.baseline_install_argv()
+            self.assertIn("--require-hashes", argv)
+            self.assertIn(fake, argv)
+            shutil.which = lambda _name: None
+            argv = kernel.baseline_install_argv()
+            self.assertIn("--require-hashes", argv)
+            self.assertEqual(argv[0], fake)
+
+    def test_install_argv_refuses_without_shared_interpreter(self):
+        old_which = shutil.which
+        self.addCleanup(setattr, shutil, "which", old_which)
+        for uv in ("/fake/uv", None):
+            shutil.which = lambda _name, uv=uv: uv
+            with self.assertRaises(DdaError) as cm:
+                kernel.baseline_install_argv()
+            self.assertIn("dda install --venv", str(cm.exception))
+
+    def test_do_baseline_install_refuses_without_shared_interpreter(self):
+        # The caller's Python stays untouched: no installer subprocess runs and
+        # the running interpreter's package set is identical before and after.
+        import importlib.metadata
+        package_set = lambda: sorted((d.metadata["Name"], d.version) for d in importlib.metadata.distributions())
+        before = package_set()
+        ran = []
+        real_run = kernel.subprocess.run
+
+        def spy(argv, *a, **kw):
+            ran.append(argv)
+            raise AssertionError(f"installer subprocess must not run: {argv}")
+
+        kernel.subprocess.run = spy
+        self.addCleanup(setattr, kernel.subprocess, "run", real_run)
+        with self.assertRaises(DdaError) as cm:
+            kernel.do_baseline_install("go ahead")
+        self.assertIn("dda install --venv", str(cm.exception))
+        self.assertEqual(ran, [])
+        self.assertEqual(before, package_set())
 
     def test_resolver_refuses_unhashed_lockfile_offline(self):
         import subprocess

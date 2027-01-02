@@ -7,6 +7,18 @@
 - README: added a terminal demo built from real output of `python examples/run_demo.py` (see
   `docs/terminal-demo.md`).
 
+## 0.9.13 - 2027-01-01
+
+- **Baseline install never installs into the launcher's Python.** When the shared
+  home interpreter is missing, `dda baseline install` now refuses before any
+  installer command runs and names `dda install --venv`; it no longer falls back
+  to `sys.executable` for installing (uv and pip backends both). `dda doctor`'s
+  missing-package check and `skills/spec-driven-data-analysis/SKILL.md` give the
+  same guidance: `dda install --venv` first, baseline install only once the
+  shared interpreter exists.
+- Version 0.9.13; `plugin.yaml`, `scripts/ddalib/__init__.py`, the README badge
+  and this changelog agree.
+
 ## 0.9.12 - 2026-12-26
 
 The venv that runs the safety hooks now lives in SDDA's home folder, so plugin
